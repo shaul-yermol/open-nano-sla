@@ -363,10 +363,17 @@ def main(args):
 	exp_time, exp_time_first, layer_height = read_config(folder)
 
 	# Preprocess images - check dimensions and convert if needed
-	processed_files = preprocess_images(folder)
-	if not processed_files:
-		logger.error("Image preprocessing failed!")
-		os.abort()
+	if args.preprocess:
+		processed_files = preprocess_images(folder)
+		if not processed_files:
+			logger.error("Image preprocessing failed!")
+			os.abort()
+	else:
+		processed_files = sorted(glob.glob(os.path.join(folder, '*.png')))
+		if not processed_files:
+			logger.error('No PNG files found in folder')
+			os.abort()
+		logger.info(f"Skipping preprocessing. Found {len(processed_files)} PNG files.")
 
 	# Home motor
 	# if not send_gcode('G28'):
@@ -425,6 +432,8 @@ if __name__ == '__main__':
 	                    help="Set the logging level (default: INFO)")
 	parser.add_argument("--use-console", action="store_true",
 	                    help="Use console logging instead of syslog", default=False)
+	parser.add_argument("--preprocess", action="store_true",
+	                    help="Preprocess images (check dimensions and convert) before printing", default=False)
 	parser.add_argument("--preprocess-only", action="store_true",
 	                    help="Only preprocess images without printing", default=False)
 	parser.add_argument("--dry-run", action="store_true",
