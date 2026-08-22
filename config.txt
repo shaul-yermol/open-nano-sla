@@ -1,4 +1,3 @@
-  GNU nano 8.4                                           /boot/firmware/config.txt                                                     
 # For more options and information see
 # http://rptl.io/configtxt
 # Some settings may impact device functionality. See link above for details
@@ -6,7 +5,7 @@
 # Uncomment some or all of these to enable the optional hardware interfaces
 #dtparam=i2c_arm=on
 #dtparam=i2s=on
-#dtparam=spi=on
+dtparam=spi=on
 
 # Enable audio (loads snd_bcm2835)
 # dtparam=audio=off
@@ -15,7 +14,7 @@
 # /boot/firmware/overlays/README
 
 # Automatically load overlays for detected cameras
-camera_auto_detect=0
+# camera_auto_detect=0
 
 # Automatically load overlays for detected DSI displays
 # display_auto_detect=1
@@ -59,34 +58,36 @@ start_x=0
 gpu_mem=128
 enable_uart=1
 hdmi_drive=2
-
+# hdmi_ignore_edid=0xa5000080
 
 # tells the Pi to output a signal even if an HDMI display is not detected.
-hdmi_force_hotplug:1=1
+hdmi_force_hotplug=1
 
-# Limit freq to 300Mhz
-hdmi_pixel_freq_limit:1=300000000
+hdmi_pixel_freq_limit=300000000
 
-# Set HDMI to DMT mode 87 (custom mode)
-hdmi_group:1=2
-hdmi_mode:1=87
+# DMT custom mode with exact timings for LS055R1SX04 (1440x2560 @ 60Hz)
+# hdmi_timings: h_active h_sync_pol h_fp h_sync h_bp v_active v_sync_pol v_fp v_sync v_bp v_sync_offset_a v_sync_offset_b pixel_rep frame_rate interlaced pixel_freq aspect_ratio
+hdmi_group=2
+hdmi_mode=87
 
 # To disable the black border around the screen, use:
-disable_overscan:1=1
-config_hdmi_boost:1=4
+disable_overscan=1
+config_hdmi_boost=7
 
-# hdmi_timings:1=540 0 35 14 35 2400 0 62 6 28 0 0 0 50 0 170000000 0 
-framebuffer_width:1=540
-framebuffer_height:1=2560
-# display_rotate=3
-max_framebuffer_width:1=2560
-max_framebuffer_height:1=2560
+# hdmi_timings=1440 1 40 20 80 2560 1 3 10 20 0 0 0 60 0 236000000 3
+# hdmi_timings=1440 0 50 10 35 2560 0 4 2 0 0 0 50 198000000 0
+
+framebuffer_width=1440
+framebuffer_height=2560
+
+max_framebuffer_width=1440
+max_framebuffer_height=2560
 
 framebuffer_ignore_alpha=1
 framebuffer_depth=24
 
 
-hdmi_cvt=540 2560 50
+hdmi_cvt= 1440 2560 50
 
 display_rotate=0x10000
 dtparam=audio=off
