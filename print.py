@@ -266,7 +266,7 @@ def preprocess_images(folder):
 		logger.info(f"  Size: {width}x{height}")
 		
 		# Check if image needs conversion (1620x2560 -> 540x2560)
-		if width == 1620 and height == 2560:
+		if (width == 1620 or width == 1440) and height == 2560:
 			# Create converted filename
 			base_name = os.path.splitext(os.path.basename(image_path))[0]
 			converted_path = os.path.join(folder, f"{base_name}_converted.png")
@@ -277,7 +277,7 @@ def preprocess_images(folder):
 				#processed_files.append(converted_path)
 				continue  # Skip adding converted version to processed_files for now
 			else:
-				logger.info(f"  🔄 Converting from 1620x2560 to 540x2560...")
+				logger.info(f"  🔄 Converting from {width}x2560 to 540x2560...")
 				
 				if grayscale_to_rgb_channels(image_path, converted_path):
 					logger.info(f"  ✅ Converted successfully -> {os.path.basename(converted_path)}")
@@ -287,13 +287,13 @@ def preprocess_images(folder):
 					return False
 				
 		# Check if image is already correct size (540x2560)
-		elif width == 540 and height == 2560:
+		elif (width == 540 or width == 480) and height == 2560:
 			logger.info(f"  ✅ Correct dimensions")
 			processed_files.append(image_path)
 			
 		# Invalid dimensions
 		else:
-			logger.error(f"  ❌ Invalid dimensions. Expected 1620x2560 (for conversion) or 540x2560 (ready)")
+			logger.error(f"  ❌ Invalid dimensions. Expected 1620x2560 (for conversion) or 540x2560/480x2560 (ready)")
 			return False
 	
 	logger.info(f"\n✅ Preprocessing complete! {len(processed_files)} images ready for printing.")
@@ -304,11 +304,20 @@ def show_image(image_path):
 	try:
 		# stop the fbi process to avoid multiple instances
 		subprocess.run(['sudo', 'pkill', 'fbi'], check=False)
+		# wait for the process to be killed
+		time.sleep(0.5)
 
+		if not image_path or not os.path.exists(image_path):
+			logger.info(f"Image not found: {image_path}")
+			return
+		
 		logger.debug(f"Displaying image: {image_path}")
 		result = subprocess.run([
-			'sudo', 'fbi', '-T', '2', '-d', '/dev/fb0', '-noverbose', image_path
+			'sudo', 'fbi', '-T', '1', '-d', '/dev/fb0', '-nointeractive', '-noverbose', image_path
 		], capture_output=True, text=True, check=True)
+
+		# print command line for debugging
+		logger.debug(f"fbi command: {' '.join(result.args)}")
 		
 		# Log stdout if any
 		if result.stdout:
@@ -326,7 +335,7 @@ def show_image(image_path):
 			logger.error(f"fbi stdout: {e.stdout.strip()}")
 		if e.stderr:
 			logger.error(f"fbi stderr: {e.stderr.strip()}")
-		raise
+		return
 
 def read_config(folder):
 	config_path = os.path.join(folder, 'config.json')

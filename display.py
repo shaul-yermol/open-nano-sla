@@ -1,3 +1,5 @@
+#!/home/shaul/.python/rgb-display/bin/python3
+
 import json
 import os
 import sys
@@ -13,6 +15,8 @@ from gpiozero import Button as GpioButton
 
 from adafruit_rgb_display import color565
 import adafruit_rgb_display.ili9341 as ili9341
+
+from print import send_gcode,show_image
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -41,7 +45,7 @@ def setup_logging(log_level='DEBUG', use_syslog=True):
             syslog_handler = logging.handlers.SysLogHandler(address='/dev/log')
             # Set format for syslog (no timestamp needed, syslog adds it)
             syslog_formatter = logging.Formatter(
-                fmt='display.py[%(process)d]: %(name)s - %(levelname)s - %(message)s'
+                fmt='mc.py[%(process)d]: %(name)s - %(levelname)s - %(message)s'
             )
             syslog_handler.setFormatter(syslog_formatter)
             root_logger.addHandler(syslog_handler)
@@ -64,7 +68,7 @@ def setup_logging(log_level='DEBUG', use_syslog=True):
     return logging.getLogger(__name__)
 
 # Initialize logger (will be reconfigured in main if needed)
-logger = setup_logging()
+logger = setup_logging(use_syslog=False)
 
 
 # ── Load touch calibration (if available) ────────────────────────────────
@@ -117,6 +121,18 @@ def show_screen(name: str):
 def on_move(distance_mm: float):
     """Return a function that moves the Z axis by the given distance."""
     logging.info(f"Moving Z by {distance_mm} mm")
+    if not send_gcode(f"G0 Z{distance_mm}"):
+        logging.error(f"Failed to move Z by {distance_mm} mm")
+        return False
+    return True
+
+def on_move_home():
+    """Move the Z axis to the home position."""
+    logging.info("Moving Z to home position")
+    if not send_gcode("G28 Z"):
+        logging.error("Failed to move Z to home position")
+        return False
+    return True
 
 flood_state = False
 test_state = False
@@ -124,12 +140,20 @@ test_state = False
 def on_led(led_name: str):
     """Toggle the given LED."""
     global flood_state, test_state
+
+    imageName = ""
     if led_name == "FLOOD":
         flood_state = not flood_state
         logging.info(f"Toggling LED: {led_name} to {'ON' if flood_state else 'OFF'}")
+        imageName = '/home/shaul/open-nano-dlp/Flood_1440x2560.png' if flood_state else ''
+        show_image(imageName)
+        send_gcode("M3" if flood_state else "M5")
     elif led_name == "TEST":
         test_state = not test_state
+        imageName = '/home/shaul/open-nano-dlp/NANO-SLA_1440x2560.png' if test_state else ''
         logging.info(f"Toggling LED: {led_name} to {'ON' if test_state else 'OFF'}")
+        show_image(imageName)
+        send_gcode("M3" if test_state else "M5")
 
 def on_print(file_path: str) -> bool:
     """Start printing the given file."""
@@ -159,7 +183,8 @@ def on_print(file_path: str) -> bool:
             logging.info(f"Extracted {filename} to {extract_path}")
         
         # run print.py in a subprocess and continue immediately (print.py will communicate back via the UI pipe)
-        subprocess.Popen(["python3", "print.py", "--log-level=DEBUG", "--dry-run", extract_path])
+        global printer
+        printer = subprocess.Popen(["python3", "print.py", "--log-level=DEBUG", extract_path]) # "--dry-run",
         logging.info(f"Started print.py subprocess for: {extract_path}")
 
         # subprocess.run(["path/to/printer_command", file_path])
@@ -200,6 +225,11 @@ def _on_confirm_yes():
     elif name == "test":
         on_led("TEST")
         show_screen("main")
+    elif name == "home":
+        on_move_home()
+        show_screen("main")
+    elif name == "print_cancel":
+        _print_cancel()
     else:
         logging.warning(f"Unknown confirm action: {name}")
         show_screen("main")
@@ -209,6 +239,8 @@ def _on_confirm_no():
     name = confirm_screen.action_name
     if name == "print_file":
         show_screen("print")
+    elif name == "print_cancel":
+        show_screen("printing")
     else:
         show_screen("main")
 
@@ -240,6 +272,19 @@ def _on_file_selected(filename: str):
         action_data=print_screen.selected_file,
     )
 
+def _print_cancel():
+    """Cancel the current print and return to the main screen."""
+    global printer
+    print(f"Cancelling print: {printer}")
+    if printer and printer.poll() is None:
+        printer.terminate()
+        printer.wait()
+        # send M5 to turn the UV led off
+        send_gcode("M5")
+        show_image(None)
+    printer = None
+    show_screen("main")
+
 BUTTON_ACTIONS = {
     ("main",    "MOVE UP"):  "move_up",
     ("main",    "MOVE DN"):  "move_down",
@@ -248,6 +293,8 @@ BUTTON_ACTIONS = {
     ("main",    "TEST"):     lambda: _show_confirm("TEST", "Turn test light\nON/OFF?", "test"),
 
     ("main",    "PRINT"):    "print",
+    
+    ("main", "HOME"):         lambda: _show_confirm("HOME", "Move Z axis to home position?", "home"),    
 
     ("move_up", "0.1 mm"):   lambda: on_move(0.1),
     ("move_up", "1 mm"):     lambda: on_move(1.0),
@@ -266,7 +313,7 @@ BUTTON_ACTIONS = {
     ("confirm", "YES"):      _on_confirm_yes,
     ("confirm", "NO"):       _on_confirm_no,
 
-    ("printing", "CANCEL"):  "main",
+    ("printing", "CANCEL"):  lambda: _show_confirm("PRINT_CANCEL", "Cancel the current print?", "print_cancel"),
 }
 
 
@@ -281,12 +328,17 @@ def on_touch(x, y):
         print(f"[{current_screen.name}] Button pressed: {btn.label} (touch @ {x},{y})")
         action = BUTTON_ACTIONS.get((current_screen.name, btn.label))
         if isinstance(action, str):
+            print(f"Switching to screen: {action}")
             show_screen(action)
         elif callable(action):
+            print(f"Executing action for button: {btn.label}")
             action()
         elif current_screen.name == "print" and btn.label not in ("BACK", "<", ">", "No .sl1 files found"):
+            print(f"Dynamic file button pressed: {btn.label}")
             # Dynamic file button on the print screen
             _on_file_selected(btn.label)
+        else:
+            print(f"No action defined for button: {btn.label}")
     else:
         print(f"Touch @ {x},{y} – no button")
 
@@ -337,8 +389,9 @@ def _handle_ui_command(line: str):
         logging.info(f"UI: layer {current}/{total}")
         printing_screen.set_progress(current_layer=current, total_layers=total)
         # Refresh screen if printing screen is active
-        printing_screen.draw(draw, image)
-        disp.image(image, rotation)
+        if current_screen.name == "printing":
+            printing_screen.draw(draw, image)
+            disp.image(image, rotation)
         _ui_respond("OK")
 
     elif cmd == "DONE":
