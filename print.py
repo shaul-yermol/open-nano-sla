@@ -414,8 +414,13 @@ def main(args):
 			if not send_gcode('M5'):
 				logger.error('Failed to turn UV OFF')
 				os.abort()
+
 		# Sleep 0.5s to ensure UV is fully off
 		time.sleep(0.5)
+		# Kill FBI to reduce CPU
+		show_image(None)
+		time.sleep(0.1)
+
 
 		if not send_gcode(f'G1 Z{raise_Z_amount}'):
 			logger.error('Failed to raise Z')

@@ -185,6 +185,7 @@ def write_status(message):
             # write to pipe
             logger.debug(f"Writing to status pipe: {message}")
             os.write(pipe, f"{message}\n".encode())
+            time.sleep(0.1)
             os.close(pipe)
         except Exception as e:
             logger.warning(f"Failed to write to status pipe: {e}")
