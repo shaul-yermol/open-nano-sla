@@ -375,37 +375,42 @@ create_named_pipe(UI_STATUS_PIPE)
 
 def _handle_ui_command(line: str):
     """Process one command received from print.py via the UI pipe."""
-    line = line.strip()
-    logging.debug(f"Received UI command: {line}")
-    if not line:
-        return
+    try:
+        line = line.strip()
+        logging.debug(f"Received UI command: {line}")
+        if not line:
+            return
 
-    parts = line.split()
-    cmd = parts[0]
+        parts = line.split()
+        cmd = parts[0]
 
-    if cmd == "LAYER" and len(parts) >= 3:
-        current = int(parts[1])
-        total = int(parts[2])
-        logging.info(f"UI: layer {current}/{total}")
-        printing_screen.set_progress(current_layer=current, total_layers=total)
-        # Refresh screen if printing screen is active
-        if current_screen.name == "printing":
+        if cmd == "LAYER" and len(parts) >= 3:
+            current = int(parts[1])
+            total = int(parts[2])
+            logging.info(f"UI: layer {current}/{total}")
+            printing_screen.set_progress(current_layer=current, total_layers=total)
+            # Refresh screen if printing screen is active
+            if current_screen.name == "printing":
+                printing_screen.draw(draw, image)
+                disp.image(image, rotation)
+            _ui_respond("OK")
+
+        elif cmd == "DONE":
+            logging.info("UI: print done")
+            printing_screen.set_progress(
+                current_layer=printing_screen.total_layers,
+                status="DONE")
             printing_screen.draw(draw, image)
             disp.image(image, rotation)
-        _ui_respond("OK")
+            _ui_respond("OK")
 
-    elif cmd == "DONE":
-        logging.info("UI: print done")
-        printing_screen.set_progress(
-            current_layer=printing_screen.total_layers,
-            status="DONE")
-        printing_screen.draw(draw, image)
-        disp.image(image, rotation)
-        _ui_respond("OK")
+        else:
+            logging.warning(f"UI: unknown command: {line}")
+            _ui_respond("ERROR unknown command")
 
-    else:
-        logging.warning(f"UI: unknown command: {line}")
-        _ui_respond("ERROR unknown command")
+    except Exception as e:
+        logging.error(f"Error handling UI command: {e}")
+        _ui_respond("ERROR")
 
 
 def _ui_respond(msg: str):
