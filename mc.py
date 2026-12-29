@@ -16,6 +16,7 @@ import logging
 import logging.handlers
 import errno
 import select
+import signal
 import socket
 import stat
 
@@ -142,6 +143,67 @@ def init_gpio():
     
     logger.info("GPIO initialization complete")
 
+# Turns UV off if the M5 that should follow "M3 P<ms>" never arrives
+g_uv_timer = None
+g_uv_lock = threading.Lock()
+
+def write_uv_pin(on, attempts=3):
+    """Set the UV pin and read it back. Returns False if it can't be confirmed."""
+    for _ in range(attempts):
+        if gpio_write(UV_LIGHT_PIN, on) is not None and gpio_read(UV_LIGHT_PIN) == int(on):
+            return True
+        time.sleep(0.05)
+    logger.critical(f"UV light could not be confirmed {'ON' if on else 'OFF'}")
+    return False
+
+def cancel_uv_timer():
+    """Stop the automatic UV off. Call with g_uv_lock held."""
+    global g_uv_timer
+    if g_uv_timer is not None:
+        g_uv_timer.cancel()
+        g_uv_timer = None
+
+def start_uv_timer(seconds):
+    """Turn UV off after the given time. Call with g_uv_lock held."""
+    global g_uv_timer
+    cancel_uv_timer()
+    g_uv_timer = threading.Timer(seconds, uv_timer_expired)
+    g_uv_timer.daemon = True
+    g_uv_timer.start()
+
+def switch_uv_off():
+    """Turn UV off; if that fails, retry every second. Call with g_uv_lock held."""
+    cancel_uv_timer()
+    if write_uv_pin(False):
+        return True
+    start_uv_timer(1.0)
+    return False
+
+def uv_on(max_seconds=None):
+    """Turn UV on, for at most max_seconds if given"""
+    with g_uv_lock:
+        cancel_uv_timer()
+        if not write_uv_pin(True):
+            switch_uv_off()
+            return False
+        if max_seconds is not None:
+            start_uv_timer(max_seconds)
+        return True
+
+def uv_off():
+    """Turn UV off"""
+    with g_uv_lock:
+        return switch_uv_off()
+
+def uv_timer_expired():
+    """Timer callback: UV was not turned off in time, or turning it off failed"""
+    with g_uv_lock:
+        if g_uv_timer is not threading.current_thread():
+            return  # M5 or a new M3 arrived in the meantime
+        logger.error("UV is still on after its time limit or a failed M5, turning it off")
+        if switch_uv_off():
+            logger.warning("UV light turned OFF by the timer")
+
 # Data class for G-code commands
 @dataclass
 class GCodeCommand:
@@ -238,6 +300,7 @@ def execute_gcode(gcode_line, default_speed=default_speed):
     
     if not command:
         logger.error(f"Invalid G-code: {gcode_line}")
+        write_status(f"EXEC:{gcode_line}")
         write_status("ERROR")
         return False
     
@@ -327,16 +390,21 @@ def execute_gcode(gcode_line, default_speed=default_speed):
             success = False
     
     elif command == 'M3' or command == 'M4':  # UV light on
-        gpio_write(UV_LIGHT_PIN, 1)
-        logger.info("UV light turned ON")
-        write_status("UV_ON")
-        success = True
+        max_ms = params.get('P')
+        if max_ms is not None and max_ms <= 0:
+            logger.error("M3: P (maximum time in ms) must be positive")
+            success = False
+        else:
+            success = uv_on(None if max_ms is None else max_ms / 1000.0)
+        if success:
+            logger.info("UV light turned ON")
+            write_status("UV_ON")
 
     elif command == 'M5':  # UV light off
-        gpio_write(UV_LIGHT_PIN, 0)
-        logger.info("UV light turned OFF")
-        write_status("UV_OFF")
-        success = True
+        success = uv_off()
+        if success:
+            logger.info("UV light turned OFF")
+            write_status("UV_OFF")
 
     elif command == 'M119':  # Report endstop status
         top_state = "TRIGGERED" if top_triggered() else "OPEN"
@@ -780,11 +848,14 @@ if __name__ == "__main__":
         home_motor(args.time, "u")
         write_status("OK")
     elif args.pipe:
+        # Stop the same way on SIGTERM as on Ctrl+C
+        signal.signal(signal.SIGTERM, signal.default_int_handler)
         try:
             execute_gcode_from_pipe_with_queue(args.pipe_path, args.time)
         except Exception as e:
             logger.error(f"Error running G-code service: {e}")
         finally:
+            uv_off()
             # Clean up: remove the named pipes
             if is_fifo(args.pipe_path):
                 os.unlink(args.pipe_path)

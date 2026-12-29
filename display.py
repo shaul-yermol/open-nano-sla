@@ -130,7 +130,7 @@ def on_move(distance_mm: float):
 def on_move_home():
     """Move the Z axis to the home position."""
     logging.info("Moving Z to home position")
-    if not send_gcode("G28 Z"):
+    if not send_gcode("G28 Z", timeout=300):
         logging.error("Failed to move Z to home position")
         return False
     return True
@@ -148,13 +148,17 @@ def on_led(led_name: str):
         logging.info(f"Toggling LED: {led_name} to {'ON' if flood_state else 'OFF'}")
         imageName = '/home/shaul/open-nano-dlp/Flood_1440x2560.png' if flood_state else ''
         show_image(imageName)
-        send_gcode("M3" if flood_state else "M5")
+        if not send_gcode("M3" if flood_state else "M5"):
+            logging.error("Failed to switch UV for FLOOD")
+            flood_state = True  # may be on: the next press sends M5
     elif led_name == "TEST":
         test_state = not test_state
         imageName = '/home/shaul/open-nano-dlp/NANO-SLA_1440x2560.png' if test_state else ''
         logging.info(f"Toggling LED: {led_name} to {'ON' if test_state else 'OFF'}")
         show_image(imageName)
-        send_gcode("M3" if test_state else "M5")
+        if not send_gcode("M3" if test_state else "M5"):
+            logging.error("Failed to switch UV for TEST")
+            test_state = True  # may be on: the next press sends M5
 
 def on_print(file_path: str) -> bool:
     """Start printing the given file."""
@@ -438,25 +442,30 @@ def _ui_respond(msg: str):
 show_screen("main")
 
 # ── Main loop: poll the UI pipe for commands ─────────────────────────────
-while True:
-    if not ensure_named_pipe(UI_CONTROL_PIPE) or not ensure_named_pipe(UI_STATUS_PIPE):
-        time.sleep(1)
-        continue
-    try:
-        # Open pipe in non-blocking read mode
-        fd = os.open(UI_CONTROL_PIPE, os.O_RDONLY | os.O_NONBLOCK)
-        with os.fdopen(fd, 'r') as pipe:
-            rlist, _, _ = select.select([pipe], [], [], 1.0)  # timeout of 1 second
-            if rlist:
-                logging.debug("UI pipe has data to read")
-                for line in pipe:
-                    _handle_ui_command(line)
-    except OSError as e:
-        logging.warning(f"Cannot read UI pipe: {e}")
-        time.sleep(1)  # never retry in a tight loop
-        continue
-    except Exception as e:
-        logging.error(f"Error reading UI pipe: {e}")
-        time.sleep(1)
-        continue
-
+try:
+    while True:
+        if not ensure_named_pipe(UI_CONTROL_PIPE) or not ensure_named_pipe(UI_STATUS_PIPE):
+            time.sleep(1)
+            continue
+        try:
+            # Open pipe in non-blocking read mode
+            fd = os.open(UI_CONTROL_PIPE, os.O_RDONLY | os.O_NONBLOCK)
+            with os.fdopen(fd, 'r') as pipe:
+                rlist, _, _ = select.select([pipe], [], [], 1.0)  # timeout of 1 second
+                if rlist:
+                    logging.debug("UI pipe has data to read")
+                    for line in pipe:
+                        _handle_ui_command(line)
+        except OSError as e:
+            logging.warning(f"Cannot read UI pipe: {e}")
+            time.sleep(1)  # never retry in a tight loop
+            continue
+        except Exception as e:
+            logging.error(f"Error reading UI pipe: {e}")
+            time.sleep(1)
+            continue
+finally:
+    # Don't leave the light on when the UI stops. A print keeps running
+    # without the UI and controls UV by itself.
+    if flood_state or test_state:
+        send_gcode("M5", timeout=5)

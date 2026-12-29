@@ -23,6 +23,12 @@ ui_status_pipe = '/tmp/uiout'
 
 raise_Z_amount = 10
 
+# Same pin as in mc.py, used only when mc.py doesn't answer
+UV_LIGHT_PIN = 26
+
+# mc.py turns UV off by itself this long after the exposure should have ended
+UV_TIME_MARGIN = 10
+
 # Configure logging with syslog
 def setup_logging(log_level='INFO', use_syslog=True):
     """Setup logging configuration with syslog support"""
@@ -66,41 +72,45 @@ def setup_logging(log_level='INFO', use_syslog=True):
 # Initialize logger (will be reconfigured in main if needed)
 logger = setup_logging()
 
-# Global flag for graceful shutdown
-shutdown_requested = False
+class PrintError(Exception):
+	"""The print can't continue"""
+
+def force_uv_off():
+	"""Turn UV off directly, for when mc.py doesn't answer"""
+	logger.critical("mc.py did not confirm UV off, writing the GPIO directly")
+	try:
+		subprocess.run(['pigs', 'w', str(UV_LIGHT_PIN), '0'], check=True, timeout=5)
+	except Exception as e:
+		logger.critical(f"UV LIGHT MAY STILL BE ON: {e}")
 
 def cleanup() -> None:
-	"""Cleanup function to turn off UV light and disable motor"""
+	"""Turn off the UV light and the motor after a failed or cancelled print"""
+	# A second signal must not interrupt this
+	signal.signal(signal.SIGINT, signal.SIG_IGN)
+	signal.signal(signal.SIGTERM, signal.SIG_IGN)
+
 	logger.info("Performing cleanup...")
 	try:
-		# Turn off UV light
-		logger.info("Turning off UV light...")
-		send_gcode('M5')
-		time.sleep(0.5)  # Ensure UV is fully off
-		
+		uv_is_off = send_gcode('M5', timeout=15)
+	except Exception as e:
+		logger.error(f"Error sending M5: {e}")
+		uv_is_off = False
+	if not uv_is_off:
+		force_uv_off()
+
+	try:
 		# Kill any fbi processes
 		subprocess.run(['sudo', 'pkill', 'fbi'], check=False)
-		
-		# Disable motor
 		logger.info("Disabling motor...")
-		send_gcode('M18')
-		
+		send_gcode('M18', timeout=15)
 		logger.info("Cleanup complete.")
 	except Exception as e:
 		logger.error(f"Error during cleanup: {e}")
 
 def signal_handler(signum, frame):
-	"""Handle interrupt signals for graceful shutdown"""
-	global shutdown_requested
-	
-	signal_name = signal.Signals(signum).name
-	logger.warning(f"Received signal {signal_name} ({signum}), initiating graceful shutdown...")
-	
-	shutdown_requested = True
-	cleanup()
-	
-	logger.info("Exiting...")
-	sys.exit(-1 * signum)
+	"""Stop the print. The cleanup runs as SystemExit leaves run_print()."""
+	logger.warning(f"Received signal {signal.Signals(signum).name}, stopping")
+	sys.exit(128 + signum)
 
 def write_to_pipe(path, text, timeout):
 	"""Write text to a named pipe, waiting up to timeout seconds for its reader.
@@ -125,35 +135,87 @@ def write_to_pipe(path, text, timeout):
 			return False
 		time.sleep(0.1)
 
-def send_gcode(command, timeout=60):
-	"""Send G-code command to mc.py and wait for response"""
-	logger.debug(f"Sending G-code command: {command}")
-	start = time.time()
-	if not write_to_pipe(mc_control_pipe, command + '\n', timeout):
-		return False
-	while time.time() - start < timeout:
+def open_status_pipe():
+	"""Open the mc.py status pipe, creating it if missing. Returns None on failure."""
+	try:
 		try:
-			with open(mc_status_pipe, 'r') as status:
-				logger.debug("Opened status pipe for reading")
-				logger.debug("Waiting for response from mc.py...")
-				rlist,wlist,xlist = select.select([status], [], [], 1)
-				logger.debug(f"Select result: {rlist}")
-				if not rlist:
+			os.mkfifo(mc_status_pipe)
+			os.chmod(mc_status_pipe, 0o666)
+		except FileExistsError:
+			pass
+		# O_RDWR: opening doesn't block, and no end-of-file between messages
+		fd = os.open(mc_status_pipe, os.O_RDWR | os.O_NONBLOCK)
+	except OSError as e:
+		logger.warning(f"Cannot open status pipe: {e}")
+		return None
+	if not stat.S_ISFIFO(os.fstat(fd).st_mode):
+		logger.warning(f"{mc_status_pipe} is not a named pipe")
+		os.close(fd)
+		return None
+	return fd
+
+def read_available(fd):
+	"""Return what is in the pipe now, without waiting"""
+	try:
+		return os.read(fd, 65536)
+	except BlockingIOError:
+		return b''
+
+def status_pipe_replaced(fd):
+	"""Return True if the status pipe was deleted or recreated since fd was opened"""
+	try:
+		return not os.path.samestat(os.fstat(fd), os.stat(mc_status_pipe))
+	except OSError:
+		return True
+
+def send_gcode(command, timeout=60):
+	"""Send a G-code command to mc.py and wait until it is done.
+
+	Returns True on OK, False on ERROR or after timeout seconds.
+	"""
+	logger.debug(f"Sending G-code command: {command}")
+	deadline = time.time() + timeout
+	# Open before sending, so that the reply can't be missed
+	fd = open_status_pipe()
+	try:
+		if fd is not None:
+			read_available(fd)  # drop old messages
+		if not write_to_pipe(mc_control_pipe, command + '\n', timeout):
+			return False
+
+		started = False  # an OK before our EXEC belongs to an earlier command
+		buffer = b''
+		while time.time() < deadline:
+			if fd is not None and status_pipe_replaced(fd):
+				os.close(fd)
+				fd = None
+				buffer = b''
+			if fd is None:
+				fd = open_status_pipe()
+				if fd is None:
+					time.sleep(0.1)
 					continue
-				logger.debug("Response available, reading...")
-				while line := status.readline():
-					logger.debug(f"Received from mc.py: {line}")
-					if 'ERROR' in line:
-						return False
-					if 'OK' in line:
-						return True
-				status.close()
+
+			readable, _, _ = select.select([fd], [], [], 0.2)
+			if not readable:
 				continue
-		except Exception as e:
-			logger.debug("Exception reading status pipe: " + str(e))
-			time.sleep(1)
-			continue
-	return False
+			buffer += read_available(fd)
+			*lines, buffer = buffer.split(b'\n')
+			for line in lines:
+				line = line.decode(errors='replace').strip()
+				logger.debug(f"Received from mc.py: {line}")
+				if line == f"EXEC:{command}":
+					started = True
+				elif started and line == 'OK':
+					return True
+				elif started and line.startswith('ERROR'):
+					logger.error(f"mc.py failed to run {command}")
+					return False
+		logger.error(f"No reply from mc.py to {command} in {timeout} s")
+		return False
+	finally:
+		if fd is not None:
+			os.close(fd)
 
 def send_ui(command, timeout=1):
 	"""Send a command to display.py via UI pipe.
@@ -364,23 +426,20 @@ def show_image(image_path):
 def read_config(folder):
 	config_path = os.path.join(folder, 'config.json')
 	if not os.path.exists(config_path):
-		logger.error(f"Missing config.json in {folder}")
-		os.abort()
+		raise PrintError(f"Missing config.json in {folder}")
 	
 	config = None
 	with open(config_path) as f:
 		config = json.load(f)
 
 	if config is None:
-		logger.error(f"Invalid config.json in {folder}")
-		os.abort()
+		raise PrintError(f"Invalid config.json in {folder}")
     
     # check config keys
 	required_keys = ['expTime', 'expTimeFirst', 'layerHeight']
 	for key in required_keys:
 		if key not in config:
-			logger.error(f"Missing '{key}' in config.json")
-			os.abort()
+			raise PrintError(f"Missing '{key}' in config.json")
 
 	exp_time = float(config.get('expTime', 5))
 	exp_time_first = float(config.get('expTimeFirst', exp_time))
@@ -388,10 +447,9 @@ def read_config(folder):
 
 	return exp_time, exp_time_first, layer_height
 
-def main(args):
-
+def prepare_print(args):
+	"""Read the config and find the layer images. Doesn't touch the hardware."""
 	folder = args.folder
-	dry_run = args.dry_run
 
 	exp_time, exp_time_first, layer_height = read_config(folder)
 
@@ -399,20 +457,26 @@ def main(args):
 	if args.preprocess:
 		processed_files = preprocess_images(folder)
 		if not processed_files:
-			logger.error("Image preprocessing failed!")
-			os.abort()
+			raise PrintError("Image preprocessing failed!")
 	else:
 		processed_files = sorted(glob.glob(os.path.join(folder, '*.png')))
 		if not processed_files:
-			logger.error('No PNG files found in folder')
-			os.abort()
+			raise PrintError('No PNG files found in folder')
 		logger.info(f"Skipping preprocessing. Found {len(processed_files)} PNG files.")
 
-	# Home motor
+	return processed_files, exp_time, exp_time_first, layer_height
+
+def run_print(processed_files, exp_time, exp_time_first, layer_height, dry_run):
+	"""Print all layers"""
+	# Homing is done by hand before the print, see FINDINGS.md
 	# if not send_gcode('G28'):
 	# 	logger.error('Failed to home motor')
 	# 	os.abort()
 	
+	# Flood or test light may have been left on
+	if not send_gcode('M5', timeout=15):
+		raise PrintError('Failed to turn UV OFF before the print')
+
 	for i, image_path in enumerate(processed_files):
 
 		logger.info(f"Printing layer {i}/{len(processed_files)}: {os.path.basename(image_path)}")
@@ -426,18 +490,17 @@ def main(args):
 			show_image(image_path)
 			# Sleep 1.5s to ensure image is fully displayed
 			time.sleep(1.5)
-			# UV ON
-			if not send_gcode('M3'):
-				logger.error('Failed to turn UV ON')
-				os.abort()
-			# Exposure
 			sleep_time = exp_time_first if i == 0 else exp_time
+			# UV ON, with a time limit in case this program dies
+			max_uv_ms = round((sleep_time + UV_TIME_MARGIN) * 1000)
+			if not send_gcode(f'M3 P{max_uv_ms}', timeout=5):
+				raise PrintError('Failed to turn UV ON')
+			# Exposure
 			logger.info(f"  Exposing for {sleep_time} seconds...")
 			time.sleep(sleep_time)
 			# UV OFF
-			if not send_gcode('M5'):
-				logger.error('Failed to turn UV OFF')
-				os.abort()
+			if not send_gcode('M5', timeout=10):
+				raise PrintError('Failed to turn UV OFF')
 
 		# Sleep 0.5s to ensure UV is fully off
 		time.sleep(0.5)
@@ -447,17 +510,38 @@ def main(args):
 
 
 		if not send_gcode(f'G1 Z{raise_Z_amount}'):
-			logger.error('Failed to raise Z')
-			os.abort()
+			raise PrintError('Failed to raise Z')
 		down_dist = raise_Z_amount - layer_height
 		if not send_gcode(f'G1 Z-{down_dist}'):
-			logger.error('Failed to lower Z')
-			os.abort()
+			raise PrintError('Failed to lower Z')
 
 	# Disable motor
 	send_gcode('M18')
 	send_ui(f"DONE {len(processed_files)}")
 	logger.info('Print sequence complete.')
+
+def main(args):
+	"""Run the print and make sure UV is off however it ends. Returns the exit code."""
+	try:
+		job = prepare_print(args)
+	except (PrintError, ValueError, OSError) as e:
+		logger.error(f"Cannot start the print: {e}")
+		return 1
+
+	completed = False
+	try:
+		run_print(*job, args.dry_run)
+		completed = True
+		return 0
+	except PrintError as e:
+		logger.error(f"Print failed: {e}")
+		return 1
+	except Exception:
+		logger.exception("Print failed")
+		return 1
+	finally:
+		if not completed:
+			cleanup()
 
 if __name__ == '__main__':
 	import argparse
@@ -487,7 +571,6 @@ if __name__ == '__main__':
 	# Register signal handlers for graceful shutdown
 	signal.signal(signal.SIGINT, signal_handler)   # Ctrl+C
 	signal.signal(signal.SIGTERM, signal_handler)  # Termination signal
-	signal.signal(signal.SIGABRT, signal_handler)   # Abort signal
 	
 	logger.info("=" * 50)
 	logger.info("3D Print Sequence Starting")
@@ -503,7 +586,8 @@ if __name__ == '__main__':
 			sys.exit(0)
 		else:
 			logger.error("Image preprocessing failed.")
-			os.abort()
+			sys.exit(1)
 
-	main(args)
+	sys.exit(main(args))
+
 

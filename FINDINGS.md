@@ -18,7 +18,7 @@ For each layer, `print.py` shows the image, turns UV on, waits for the exposure 
 
 ## Manual start procedure
 
-The `G28` homing call in `print.py` (line 388) is commented out on purpose. The printer is not fully calibrated yet, so homing and the first-layer gap are set by hand before each print:
+`print.py` does not send `G28` (home) on purpose. The printer is not fully calibrated yet, so homing and the first-layer gap are set by hand before each print:
 
 1. Send `G28` to home to the bottom endstop.
 2. Re-tighten the print plate bolts.
@@ -32,12 +32,12 @@ The `G28` homing call in `print.py` (line 388) is commented out on purpose. The 
 
 ## Findings
 
-Seven problems from the code review, most important first. The first two can leave the UV light on. Number 6 is fixed.
+Seven problems from the code review, most important first. Numbers 1, 2 and 6 are fixed; the first two could leave the UV light on (see UV safety).
 
 | # | Problem | Effect | Where |
 | --- | --- | --- | --- |
-| 1 | Failures call `os.abort()`, which skips the Python cleanup handler | If `M5` (UV off) fails, nothing tries again and UV can stay on | `print.py` 408, 416, 427, 431 |
-| 2 | Opening the status pipe blocks, so the 60 s timeout in `send_gcode` does not cover it | A missed `OK` can hang the print forever. After `M3`, UV stays on | `print.py` 104–112 |
+| 1 | **Fixed.** Failures called `os.abort()`, which skips the Python cleanup handler | If `M5` (UV off) failed, nothing tried again and UV could stay on | `print.py` 408, 416, 427, 431 |
+| 2 | **Fixed.** Opening the status pipe blocked, so the 60 s timeout in `send_gcode` did not cover it | A missed `OK` could hang the print forever. After `M3`, UV stayed on | `print.py` 104–112 |
 | 3 | `g_immediate_stop` is checked but never set | There is no working emergency stop | `mc.py` 158, 310, 436 |
 | 4 | Moves stop when the endstop pin is high, but the status check reports "triggered" when it is low | `M119` and `--check` probably report the opposite of the real state, if homing works on the machine | `mc.py` 353–363, 428 |
 | 5 | `.sl1` files are extracted to `/tmp/<name>` without clearing it first | A shorter re-slice with the same name can print leftover layers | `display.py` 181–182 |
@@ -49,6 +49,24 @@ Documentation mismatches:
 - **Microstepping:** the README says 1/32 in one place and full step in another. The code uses 1/32.
 - **Default speed:** the README says 600 µs. The code uses 2000 µs.
 - **Missing scripts:** `.github/copilot-instructions.md` mentions `send_gcode_udp.py` and `test_queue_system.py`, which are not in the repository.
+
+## UV safety
+
+UV is turned off in each of these cases:
+
+| Case | What turns UV off |
+| --- | --- |
+| Print fails or is cancelled | `print.py` cleanup sends `M5` |
+| `mc.py` does not answer `M5` | `print.py` writes the GPIO directly through `pigs`, after at most 25 s |
+| `print.py` is killed or hangs | `mc.py`, 10 s after the exposure should have ended (`M3 P<ms>`) |
+| Writing the GPIO fails | `mc.py` retries every second and reports `ERROR`, not `OK` |
+| `mc.py` is stopped | `mc.py` turns UV off as it exits |
+| `mc.py` crashes | supervisor restarts it, and UV is turned off at startup |
+| Touchscreen program is stopped with FLOOD or TEST on | `display.py` sends `M5` as it exits |
+
+Software cannot turn UV off if the Pi freezes or `pigpiod` dies while UV is on. FLOOD and TEST have no time limit.
+
+The normal print, cancel, `mc.py` stop and time limit cases were tested on the Pi by reading the UV pin, with no UV light connected. The killed `print.py`, frozen `mc.py` and failed GPIO cases were tested with a simulated GPIO. The last two cases in the table were not tested.
 
 ## Found on the device
 
@@ -76,9 +94,9 @@ The screen's RESET pin was not held high, and the code does not drive it. Connec
 
 ## Status
 
-- **Fixed:** finding 6, the deleted pipes and the blank touchscreen.
-- **Open:** findings 1–5 and 7, and the under-voltage.
-- **Not tested:** motor movement, UV and printing have not been run with the new code.
+- **Fixed:** findings 1, 2 and 6, the deleted pipes and the blank touchscreen.
+- **Open:** findings 3, 4, 5 and 7, and the under-voltage.
+- **Not tested:** the new code has not been run with the motor, UV light or LCD connected.
 - **Not reviewed:** the CAD files and the scripts in `misc/`.
 
 Finding 4 needs a check on the machine: press each endstop by hand and compare the `M119` report.

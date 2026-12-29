@@ -126,9 +126,11 @@ Disables the stepper motor (sets ENABLE pin high). Motor will lose holding torqu
 ## UV Light Control Commands
 
 ### M3, M4 - UV Light On
-**Syntax:** `M3` or `M4`
+**Syntax:** `M3`, `M4` or `M3 P<time>`
 
 Turns on the UV light (sets UV_LIGHT_PIN high).
+
+- **P**: Maximum on time in milliseconds (optional). UV turns off by itself if no `M5` arrives in time. Without it there is no limit.
 
 ### M5 - UV Light Off
 **Syntax:** `M5`
