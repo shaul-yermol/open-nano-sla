@@ -9,7 +9,7 @@ Controller for a DIY SLA resin printer on a Raspberry Pi. An HDMI LCD masks a UV
 | `display.py`, `ui.py` | Touchscreen program (ILI9341 screen, XPT2046 touch) |
 | `xpt2046.py`, `touch_cal.json` | Touch driver and its calibration (`misc/touch-calib.py`) |
 | `convert_image.py` | Packs three pixels into one RGB pixel, for the 540x2560 screen |
-| `supervisor/` | Services started on boot, and the rule that protects the files in `/tmp` |
+| `supervisor/` | Services started on boot, and the `tmpfiles.d` rules for `/run` and `/tmp` |
 | `config*.txt` | `/boot/firmware/config.txt` for each LCD. `config.txt` is the current one |
 
 Known problems, UV safety and the manual start procedure are in [FINDINGS.md](FINDINGS.md). Screen detection notes are in [HDMI.md](HDMI.md).
@@ -219,16 +219,18 @@ M18           # Disable motor
 ## Command Interface
 
 Commands can be sent to the motor controller via:
-- **Named pipe**: `/tmp/mcin` (default)
-- **Status output**: `/tmp/mcout` (default)
+- **Named pipe**: `/run/open-nano-sla/mcin` (default)
+- **Status output**: `/run/open-nano-sla/mcout` (default)
+
+The folder `/run/open-nano-sla` is created at boot by `supervisor/tmpfiles.d/open-nano-sla.conf`.
 
 ### Sending Commands
 ```bash
 # Single command
-echo "G1 Z10" > /tmp/mcin
+echo "G1 Z10" > /run/open-nano-sla/mcin
 
 # Multiple commands
-cat << EOF > /tmp/mcin
+cat << EOF > /run/open-nano-sla/mcin
 M17
 G28
 G1 Z5
@@ -239,10 +241,10 @@ EOF
 ### Monitoring Status
 ```bash
 # Monitor status output
-cat /tmp/mcout
+cat /run/open-nano-sla/mcout
 
 # Or tail for continuous monitoring
-tail -f /tmp/mcout
+tail -f /run/open-nano-sla/mcout
 ```
 
 ## Motor Controller Configuration
@@ -257,8 +259,8 @@ python3 mc.py --help
 - `--home`: Home motor to bottom endstop and exit
 - `--unhome`: Home motor to top endstop and exit  
 - `--pipe`: Start G-code pipe service (main mode)
-- `--pipe-path PATH`: Set input pipe path (default: `/tmp/mcin`)
-- `--status-pipe PATH`: Set status output pipe path (default: `/tmp/mcout`)
+- `--pipe-path PATH`: Set input pipe path (default: `/run/open-nano-sla/mcin`)
+- `--status-pipe PATH`: Set status output pipe path (default: `/run/open-nano-sla/mcout`)
 - `--log-level LEVEL`: Set logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
 - `--use-console`: Log to the console instead of syslog
 - `-t TIME`: Set step delay in microseconds (default: 2000)

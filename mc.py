@@ -212,7 +212,7 @@ class GCodeCommand:
     timestamp: float
 
 # Default pipe paths
-DEFAULT_PIPES = ("/tmp/mcin", "/tmp/mcout")
+DEFAULT_PIPES = ("/run/open-nano-sla/mcin", "/run/open-nano-sla/mcout")
 
 # Seconds of silence after which a line without a newline counts as complete
 UNTERMINATED_LINE_DELAY = 0.05
@@ -246,7 +246,7 @@ def write_status(message):
     """Write status message to output pipe if available"""
     global status_pipe_path
     if status_pipe_path:
-        # The pipe can be deleted while we run (e.g. by a /tmp cleanup)
+        # The pipe can be deleted while we run
         if not is_fifo(status_pipe_path):
             logger.warning(f"Status pipe {status_pipe_path} is missing, recreating it")
             if not create_named_pipe(status_pipe_path):
@@ -557,7 +557,7 @@ def is_same_file(fd, path):
     except OSError:
         return False
 
-def create_named_pipe(pipe_path="/tmp/mcin"):
+def create_named_pipe(pipe_path="/run/open-nano-sla/mcin"):
     """Make sure pipe_path is a named pipe, creating it if needed.
 
     A plain file is replaced only at the default pipe paths, where a shell
@@ -640,7 +640,7 @@ def read_leftover(fd):
     except BlockingIOError:
         return b""
 
-def read_gcode_from_pipe(pipe_path="/tmp/mcin"):
+def read_gcode_from_pipe(pipe_path="/run/open-nano-sla/mcin"):
     """Read G-code commands from named pipe and add them to the queue.
 
     The pipe stays open between commands, so no line of a multi-line write is
@@ -739,10 +739,10 @@ def get_queue_status():
         'threads_stopped': g_stop_threads.is_set()
     }
 
-def execute_gcode_from_pipe_with_queue(pipe_path="/tmp/mcin", default_speed=default_speed):
+def execute_gcode_from_pipe_with_queue(pipe_path="/run/open-nano-sla/mcin", default_speed=default_speed):
     """Start both pipe reader and queue processor threads"""
     logger.info("Starting G-code service with queue...")
-    logger.info("Send G-code commands to the pipe using: echo 'G1 Z10' > /tmp/mcin")
+    logger.info("Send G-code commands to the pipe using: echo 'G1 Z10' > /run/open-nano-sla/mcin")
     logger.info("Press Ctrl+C to stop the service")
     
     # Reset stop event
@@ -789,9 +789,9 @@ if __name__ == "__main__":
     parser.add_argument("--check", action="store_true", help="Check endstop status")
     parser.add_argument("--home", action="store_true", help="Home motor to bottom endstop")
     parser.add_argument("--unhome", action="store_true", help="Unhome motor by moving up a bit")
-    parser.add_argument("--pipe", action="store_true", help="Create named pipe /tmp/mcin and read G-code commands from it (uses queue system)")
-    parser.add_argument("--pipe-path", type=str, default="/tmp/mcin", help="Path for the named pipe (default: /tmp/mcin)")
-    parser.add_argument("--status-pipe", type=str, default="/tmp/mcout", help="Path for the status output pipe (default: /tmp/mcout)")
+    parser.add_argument("--pipe", action="store_true", help="Create named pipe /run/open-nano-sla/mcin and read G-code commands from it (uses queue system)")
+    parser.add_argument("--pipe-path", type=str, default="/run/open-nano-sla/mcin", help="Path for the named pipe (default: /run/open-nano-sla/mcin)")
+    parser.add_argument("--status-pipe", type=str, default="/run/open-nano-sla/mcout", help="Path for the status output pipe (default: /run/open-nano-sla/mcout)")
     parser.add_argument("--log-level", type=str, default="INFO", 
                         choices=['DEBUG', 'INFO', 'WARNING', 'ERROR', 'CRITICAL'],
                         help="Set the logging level (default: INFO)")

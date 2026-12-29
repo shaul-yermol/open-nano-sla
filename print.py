@@ -14,11 +14,11 @@ import select
 import signal
 import stat
 
-mc_control_pipe = '/tmp/mcin'
-mc_status_pipe = '/tmp/mcout'
+mc_control_pipe = '/run/open-nano-sla/mcin'
+mc_status_pipe = '/run/open-nano-sla/mcout'
 
-ui_control_pipe = '/tmp/uiin'
-ui_status_pipe = '/tmp/uiout'
+ui_control_pipe = '/run/open-nano-sla/uiin'
+ui_status_pipe = '/run/open-nano-sla/uiout'
 
 
 raise_Z_amount = 10

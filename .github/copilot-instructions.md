@@ -4,11 +4,11 @@
 Controller for a DIY SLA resin printer on a Raspberry Pi 3B: Z axis, UV light, LCD mask and touchscreen. Python 3 scripts, no build system. See `README.md` for usage and G-code, and `FINDINGS.md` for known problems and UV safety.
 
 ## Components
-- `mc.py`: motor controller service. Queues G-code from `/tmp/mcin`, reports on `/tmp/mcout`, and drives the GPIO through the `pigs` command (needs `pigpiod`). Only one instance can run.
+- `mc.py`: motor controller service. Queues G-code from `/run/open-nano-sla/mcin`, reports on `/run/open-nano-sla/mcout`, and drives the GPIO through the `pigs` command (needs `pigpiod`). Only one instance can run.
 - `print.py`: prints a folder of PNG layers. Shows each layer with `fbi`, and sends G-code with `send_gcode()`.
-- `display.py`: touchscreen service. Unpacks a `.sl1` file into `/tmp/open-nano-sla-job` and starts `print.py`, which reports progress through `/tmp/uiin` and `/tmp/uiout`.
+- `display.py`: touchscreen service. Unpacks a `.sl1` file into `/tmp/open-nano-sla-job` and starts `print.py`, which reports progress through `/run/open-nano-sla/uiin` and `/run/open-nano-sla/uiout`.
 - `ui.py`: screens and buttons. `xpt2046.py`: touch driver.
-- `supervisor/`: service definitions, `install.sh`, and the `tmpfiles.d` rule for `/tmp`.
+- `supervisor/`: service definitions, `install.sh`, and the `tmpfiles.d` rules for `/run` and `/tmp`.
 - `misc/`: calibration and test tools. `cad/`: mechanical design.
 
 ## Device
@@ -21,7 +21,7 @@ Controller for a DIY SLA resin printer on a Raspberry Pi 3B: Z axis, UV light, L
 - **Don't add homing to `print.py`.** The first-layer gap is set by hand before the print (see `FINDINGS.md`).
 - `G1` ignores the endstops, `G0` stops at them. Z moves are relative.
 - Send G-code with a newline at the end. Never create a pipe with `open(path, 'w')`: if the pipe is missing, that makes a plain file.
-- New long-lived files in `/tmp` must be added to `supervisor/tmpfiles.d/open-nano-sla.conf`, or the daily cleanup can delete them.
+- Pipes live in `/run/open-nano-sla`, which is created at boot. New long-lived files in `/tmp` must be added to `supervisor/tmpfiles.d/open-nano-sla.conf`, or the daily cleanup can delete them.
 - GPIO pins and motor parameters are constants at the top of `mc.py`. `print.py` has its own copy of the UV pin.
 - `mc.py`, `display.py` and `ui.py` are indented with spaces, `print.py` mostly with tabs.
 

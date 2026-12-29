@@ -8,9 +8,9 @@ Three Python programs on a Raspberry Pi run the printer and talk through named p
 
 | Part | Role |
 | --- | --- |
-| `mc.py` | Motor and UV control. Takes G-code from `/tmp/mcin`, replies on `/tmp/mcout`, drives GPIO through `pigpiod` |
+| `mc.py` | Motor and UV control. Takes G-code from `/run/open-nano-sla/mcin`, replies on `/run/open-nano-sla/mcout`, drives GPIO through `pigpiod` |
 | `print.py` | Runs the print, layer by layer |
-| `display.py` | Touchscreen app. Unzips `.sl1` files from `/mnt`, starts `print.py`, receives progress through `/tmp/uiin` |
+| `display.py` | Touchscreen app. Unzips `.sl1` files from `/mnt`, starts `print.py`, receives progress through `/run/open-nano-sla/uiin` |
 | `ui.py` | Screens and buttons used by `display.py` |
 | `supervisor/` | Starts `pigpiod`, `mc.py` and `display.py` on boot |
 
@@ -77,13 +77,13 @@ Found on the Pi on 2026-12-29, with only the touchscreen connected.
 `display.py` used 100% CPU, and `mc.py` could no longer receive commands.
 
 - **Cause:** the Pi has no clock battery, so it booted with an old date (23 October) and created the pipes with it. Network time then moved the clock to 29 December. The daily systemd cleanup of `/tmp` removes files older than 10 days, so it deleted all four pipes. `display.py` then retried the missing pipe with no pause.
-- **Cleanup rule:** `supervisor/tmpfiles.d/open-nano-sla.conf` excludes the four pipes from the cleanup. `supervisor/install.sh` installs it to `/etc/tmpfiles.d/`.
-- **Layers too:** the unpacked layers of a print are also in `/tmp` and could have been deleted during a print. They are now in `/tmp/open-nano-sla-job`, which is excluded as well and emptied before each print.
+- **New location:** the pipes moved to `/run/open-nano-sla`, which has no age-based cleanup. `supervisor/tmpfiles.d/open-nano-sla.conf` creates the folder at boot, and `supervisor/install.sh` installs that file.
+- **Layers too:** the unpacked layers of a print are in `/tmp` and could have been deleted during a print. They are now in `/tmp/open-nano-sla-job`, which is excluded from the cleanup and emptied before each print.
 - **Recovery:** `mc.py` and `display.py` recreate a pipe that is deleted or replaced by a plain file, and wait 1 s after a pipe error.
 - **Sending:** `print.py` never creates a missing pipe as a plain file. It retries until `mc.py` is reading, up to its timeout, so an `M5` (UV off) is not lost while a pipe is being recreated.
 - **Joined commands:** commands sent without a newline that arrive together (`M3M5`) are split and all run.
 - **One instance:** a second `mc.py` refuses to start, before it touches the GPIO. Before this, even `--check` during a print turned the UV and motor off.
-- **Tested on the Pi:** the pipes survived a simulated cleanup. After all four were deleted by hand, both programs recreated them and answered commands. `display.py` used about 9% CPU.
+- **Tested on the Pi:** the pipe and job folders survived a simulated cleanup. After the pipes were deleted by hand, both programs recreated them and answered commands. `display.py` used about 9% CPU.
 
 ### Fixed: blank touchscreen with the backlight on
 

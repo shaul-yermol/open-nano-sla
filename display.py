@@ -373,10 +373,10 @@ xpt = Touch(spi, cs=touch_cs, int_pin=touch_irq, int_handler=on_touch,
                if k in ("x_min", "x_max", "y_min", "y_max")})
 
 # ── UI command pipes (print.py → display.py) ────────────────────────────
-UI_CONTROL_PIPE = '/tmp/uiin'
-UI_STATUS_PIPE  = '/tmp/uiout'
+UI_CONTROL_PIPE = '/run/open-nano-sla/uiin'
+UI_STATUS_PIPE  = '/run/open-nano-sla/uiout'
 
-def create_named_pipe(pipe_path="/tmp/mcin"):
+def create_named_pipe(pipe_path="/run/open-nano-sla/mcin"):
     """Create a named pipe (FIFO) for G-code input"""
     try:
         # Remove existing pipe if it exists
@@ -396,7 +396,7 @@ def create_named_pipe(pipe_path="/tmp/mcin"):
         return False
 
 def ensure_named_pipe(pipe_path):
-    """Recreate the pipe if it was deleted (e.g. by a /tmp cleanup) or replaced
+    """Recreate the pipe if it was deleted or replaced
     by a plain file. Returns True if the pipe is usable."""
     try:
         if stat.S_ISFIFO(os.stat(pipe_path).st_mode):

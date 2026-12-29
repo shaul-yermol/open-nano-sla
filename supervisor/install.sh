@@ -19,5 +19,7 @@ sudo groupadd -f supervisor
 sudo usermod -aG supervisor $USER
 
 
-# Protect the named pipes in /tmp from the daily cleanup
+# Create the folder for the named pipes now and at every boot, and protect
+# the layers in /tmp from the daily cleanup
 sudo install -m 644 /home/shaul/open-nano-dlp/supervisor/tmpfiles.d/open-nano-sla.conf /etc/tmpfiles.d/open-nano-sla.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/open-nano-sla.conf
