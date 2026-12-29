@@ -23,7 +23,7 @@ from print import send_gcode,show_image
 from PIL import Image, ImageDraw, ImageFont
 
 from xpt2046 import Touch
-from ui import screens, Screen, SCREEN_W, SCREEN_H, print_screen, confirm_screen, printing_screen
+from ui import screens, Screen, SCREEN_W, SCREEN_H, print_screen, confirm_screen, printing_screen, estop_screen
 
 import logging
 import logging.handlers
@@ -310,6 +310,11 @@ def _print_cancel():
     printer = None
     show_screen("main")
 
+def _on_estop_reset():
+    """Leave the emergency stop screen only if mc.py accepted the reset."""
+    estop_screen.reset_failed = not send_gcode("M999", timeout=10)
+    show_screen("estop" if estop_screen.reset_failed else "main")
+
 BUTTON_ACTIONS = {
     ("main",    "MOVE UP"):  "move_up",
     ("main",    "MOVE DN"):  "move_down",
@@ -337,6 +342,8 @@ BUTTON_ACTIONS = {
 
     ("confirm", "YES"):      _on_confirm_yes,
     ("confirm", "NO"):       _on_confirm_no,
+
+    ("estop",   "RESET"):    _on_estop_reset,
 
     ("printing", "CANCEL"):  lambda: _show_confirm("PRINT_CANCEL", "Cancel the current print?", "print_cancel"),
 }
@@ -409,6 +416,19 @@ def ensure_named_pipe(pipe_path):
 create_named_pipe(UI_CONTROL_PIPE)
 create_named_pipe(UI_STATUS_PIPE)
 
+def _on_estop():
+    """mc.py reports the emergency stop, once a second until it is reset."""
+    global flood_state, test_state
+    if current_screen.name == "estop":
+        return
+    logging.error("Emergency stop")
+    flood_state = False
+    test_state = False
+    if printer is not None and printer.poll() is None:
+        printer.terminate()
+    estop_screen.reset_failed = False
+    show_screen("estop")
+
 def _handle_ui_command(line: str):
     """Process one command received from print.py via the UI pipe."""
     try:
@@ -420,7 +440,10 @@ def _handle_ui_command(line: str):
         parts = line.split()
         cmd = parts[0]
 
-        if cmd == "LAYER" and len(parts) >= 3:
+        if cmd == "ESTOP":
+            _on_estop()  # mc.py doesn't wait for a reply
+
+        elif cmd == "LAYER" and len(parts) >= 3:
             current = int(parts[1])
             total = int(parts[2])
             logging.info(f"UI: layer {current}/{total}")

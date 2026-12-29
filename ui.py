@@ -463,6 +463,53 @@ class ConfirmScreen(Screen):
 
 confirm_screen = ConfirmScreen()
 
+
+# ---------------------------------------------------------------------------
+# Emergency stop screen: what happened, what to do, and one RESET button
+# ---------------------------------------------------------------------------
+
+class EStopScreen(Screen):
+    """Shown until the emergency stop is reset."""
+
+    RESET_LABEL = "RESET"
+
+    def __init__(self):
+        super().__init__(name="estop", buttons=[])
+        self.reset_failed = False
+        btn_w, btn_h = 180, 60
+        self.buttons = [
+            Button(x=(SCREEN_W - btn_w) // 2, y=SCREEN_H - btn_h - 16,
+                   w=btn_w, h=btn_h, label=self.RESET_LABEL,
+                   font=ImageFont.truetype(_DEFAULT_FONT_PATH, 22),
+                   bg_color=(40, 100, 40)),
+        ]
+
+    def draw(self, canvas: ImageDraw.ImageDraw, image: Image.Image | None = None):
+        super().draw(canvas, image)
+        canvas.rectangle([0, 0, SCREEN_W - 1, 49], fill=(190, 0, 0))
+
+        white, grey, yellow = (255, 255, 255), (190, 190, 190), (255, 200, 0)
+        lines = [
+            (12, 19, "EMERGENCY STOP", white),
+            (66, 15, "Motor and UV are off", white),
+            (88, 15, "Print cancelled", white),
+            (124, 14, "1. Release the button", grey),
+            (146, 14, "2. Press RESET", grey),
+            (168, 14, "3. Remove part, then home", grey),
+        ]
+        if self.reset_failed:
+            lines += [
+                (200, 14, "Reset failed.", yellow),
+                (219, 14, "Is the button released?", yellow),
+            ]
+        for y, size, text, color in lines:
+            font = ImageFont.truetype(_DEFAULT_FONT_PATH, size)
+            x = (SCREEN_W - font.getbbox(text)[2]) // 2
+            canvas.text((x, y), text, font=font, fill=color)
+
+
+estop_screen = EStopScreen()
+
 # ---------------------------------------------------------------------------
 # Printing-in-progress screen
 # ---------------------------------------------------------------------------
@@ -610,4 +657,5 @@ screens: dict[str, Screen] = {
     "print":     print_screen,
     "confirm":   confirm_screen,
     "printing":  printing_screen,
+    "estop":     estop_screen,
 }

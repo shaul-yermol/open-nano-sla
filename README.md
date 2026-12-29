@@ -176,6 +176,21 @@ Turns on the UV light (sets UV_LIGHT_PIN high).
 
 Turns off the UV light (sets UV_LIGHT_PIN low).
 
+## Emergency Stop
+
+The button connects to the **STOP** connector on the shield: GPIO27 (physical pin 13) and GND. Use a normally open button.
+
+Holding it for 50 ms disables the motor driver, turns UV off and cancels the print. Shorter contacts are ignored as noise and logged as a warning. This is done by a script inside `pigpiod`, so it works even if `mc.py` hangs. Until the reset, `mc.py` accepts only `M5`, `M18`, `M84`, `M119` and `M999`.
+
+### M999 - Reset the Emergency Stop
+**Syntax:** `M999`
+
+Release the button, then send `M999` or press RESET on the touchscreen. It fails while the button is pressed. The print can't be resumed, and the Z position may be wrong afterwards.
+
+**Remove the part from the plate before homing.** `G28` moves the plate down and would press the part into the LCD.
+
+The button does not cut the power. It can't help if `pigpiod` or the Pi itself hangs.
+
 ## Status Commands
 
 ### M119 - Report Endstop Status
@@ -292,6 +307,7 @@ python3 mc.py --home
 - **TOP_ENDSTOP**: GPIO25 (Top limit switch)
 - **BOTTOM_ENDSTOP**: GPIO13 (Bottom limit switch)
 - **UV_LIGHT**: GPIO26 (UV light control)
+- **EMERGENCY_STOP**: GPIO27 (STOP connector, low when pressed)
 
 **Physical Parameters:**
 - **Revolution**: 2mm per revolution

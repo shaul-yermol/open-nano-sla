@@ -18,6 +18,7 @@ Controller for a DIY SLA resin printer on a Raspberry Pi 3B: Z axis, UV light, L
 
 ## Rules
 - **UV must go off however a program ends.** Every exposure uses `M3 P<ms>` with a time limit and is followed by `M5`. Check the result of `send_gcode()`. Never use `os.abort()` or `os._exit()` in `print.py`: they skip the cleanup.
+- **The emergency stop must work without `mc.py`.** It is a script inside `pigpiod` (`ESTOP_SCRIPT` in `mc.py`). `mc.py` must not run without it. New G-codes are rejected during a stop unless listed in `ESTOP_ALLOWED`.
 - **Don't add homing to `print.py`.** The first-layer gap is set by hand before the print (see `FINDINGS.md`).
 - `G1` ignores the endstops, `G0` stops at them. Z moves are relative.
 - Send G-code with a newline at the end. Never create a pipe with `open(path, 'w')`: if the pipe is missing, that makes a plain file.

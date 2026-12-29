@@ -19,6 +19,7 @@ import select
 import signal
 import socket
 import stat
+import struct
 
 # Configure logging with syslog
 def setup_logging(log_level='INFO', use_syslog=True):
@@ -106,6 +107,10 @@ BOTTOM_ENDSTOP_PIN = 13
 
 #Define GPIO pins for UV light control (BCM numbering)
 UV_LIGHT_PIN = 26
+
+# Emergency stop button, STOP connector on the shield (BCM numbering).
+# Normally open, to GND: low = pressed. The shield pulls the pin up.
+EMERGENCY_STOP_PIN = 27
 
 # Define directions
 directions = ["u", "d"]
@@ -224,6 +229,154 @@ g_stop_threads = threading.Event()
 g_pause_execution = threading.Event()
 g_immediate_stop = threading.Event()
 
+# ── Emergency stop ──────────────────────────────────────────────────────
+# A script inside pigpiod watches the button. Once pressed, it keeps the motor
+# driver disabled and UV off, even if this program hangs. This program sees the
+# stop within 0.1 s and rejects commands until M999.
+# The button must stay pressed for 50 ms: 10 checks, 5 ms apart. Shorter contacts
+# are ignored and counted in p1.
+ESTOP_SCRIPT = (
+    f"tag 10 r {EMERGENCY_STOP_PIN} jz 20 mils 2 jmp 10 "
+    f"tag 20 ld v0 10 "
+    f"tag 21 mils 5 r {EMERGENCY_STOP_PIN} jnz 22 dcr v0 jnz 21 jmp 25 "
+    f"tag 22 inr p1 jmp 10 "
+    f"tag 25 ld p0 1 "                                        # p0 = 1: stopped
+    f"tag 30 w {UV_LIGHT_PIN} 0 w {MOTOR_EN_PIN} 1 mils 2 jmp 30"
+)
+UI_CONTROL_PIPE = "/run/open-nano-sla/uiin"
+
+# Commands that work during an emergency stop
+ESTOP_ALLOWED = ("M5", "M18", "M84", "M119", "M999")
+
+PIGPIO_ADDRESS = ("localhost", 8888)
+# Command numbers of the pigpiod socket interface
+PI_CMD_PROCD = 39
+PI_CMD_PROCS = 41
+PI_CMD_PROCP = 45
+PI_SCRIPT_RUNNING = 2
+PI_MAX_SCRIPTS = 32
+
+g_estop_script_id = None
+g_estop_glitches = 0
+g_estop_lock = threading.Lock()
+g_exposure_interrupted = threading.Event()
+
+def pigpio_request(sock, command, p1=0, p2=0):
+    """Send one request to pigpiod. Returns (result, extra bytes)."""
+    sock.sendall(struct.pack("<4I", command, p1, p2, 0))
+    reply = sock.recv(16, socket.MSG_WAITALL)
+    if len(reply) != 16:
+        raise OSError("pigpiod closed the connection")
+    result = struct.unpack("<3Ii", reply)[3]
+    extra = b""
+    if command == PI_CMD_PROCP and result > 0:
+        extra = sock.recv(result, socket.MSG_WAITALL)
+    return result, extra
+
+def wait_for_pigpiod(timeout=30):
+    """Wait until pigpiod accepts connections. It starts at the same time as we do."""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            socket.create_connection(PIGPIO_ADDRESS, 2).close()
+            return True
+        except OSError:
+            time.sleep(0.2)
+    return False
+
+def delete_old_scripts():
+    """Stop all pigpiod scripts. A crashed mc.py can leave a motor move running."""
+    with socket.create_connection(PIGPIO_ADDRESS, 2) as sock:
+        for script_id in range(PI_MAX_SCRIPTS):
+            pigpio_request(sock, PI_CMD_PROCS, script_id)
+            pigpio_request(sock, PI_CMD_PROCD, script_id)
+
+def read_estop_state(sock):
+    """Return True if stopped. Raises OSError if the script isn't running."""
+    global g_estop_glitches
+    _, extra = pigpio_request(sock, PI_CMD_PROCP, g_estop_script_id)
+    if len(extra) < 12:
+        raise OSError("emergency stop script not found")
+    status, stopped, glitches = struct.unpack_from("<3i", extra)
+    if status != PI_SCRIPT_RUNNING:
+        raise OSError(f"emergency stop script not running, status {status}")
+    if glitches > g_estop_glitches:
+        logger.warning(f"Emergency stop: ignored a contact shorter than 50 ms ({glitches} since the last reset)")
+    g_estop_glitches = glitches
+    return stopped == 1
+
+def start_estop_script():
+    """Start watching the button. Returns False on failure."""
+    global g_estop_script_id
+    pigs_cmd('m', EMERGENCY_STOP_PIN, 'r')
+    pigs_cmd('pud', EMERGENCY_STOP_PIN, 'u')
+    script_id = pigs_cmd('proc', *ESTOP_SCRIPT.split())
+    if script_id is None:
+        return False
+    time.sleep(0.05)  # pigpiod prepares the script in the background
+    if pigs_cmd('procr', script_id, 0) is None:
+        return False
+    time.sleep(0.05)
+    g_estop_script_id = int(script_id)
+    try:
+        with socket.create_connection(PIGPIO_ADDRESS, 2) as sock:
+            read_estop_state(sock)
+        return True
+    except OSError as e:
+        logger.critical(f"Emergency stop is not working: {e}")
+        return False
+
+def notify_ui_of_estop():
+    """Tell display.py, if it is running"""
+    try:
+        fd = os.open(UI_CONTROL_PIPE, os.O_WRONLY | os.O_NONBLOCK)
+        try:
+            if stat.S_ISFIFO(os.fstat(fd).st_mode):
+                os.write(fd, b"ESTOP\n")
+        finally:
+            os.close(fd)
+    except OSError as e:
+        logger.debug(f"UI not notified: {e}")
+
+def monitor_estop():
+    """Thread: follow the emergency stop script"""
+    last_notification = 0
+    try:
+        with socket.create_connection(PIGPIO_ADDRESS, 2) as sock:
+            while not g_stop_threads.is_set():
+                with g_estop_lock:
+                    if read_estop_state(sock) and not g_immediate_stop.is_set():
+                        if g_uv_timer is not None:
+                            g_exposure_interrupted.set()
+                        g_immediate_stop.set()
+                        logger.critical("EMERGENCY STOP pressed. Release it and send M999 to reset")
+                # Repeat, so that a restarted UI also shows it
+                if g_immediate_stop.is_set() and time.time() - last_notification >= 1:
+                    notify_ui_of_estop()
+                    last_notification = time.time()
+                time.sleep(0.05)
+    except OSError as e:
+        # Without the button nothing may move. supervisor restarts us.
+        g_immediate_stop.set()
+        logger.critical(f"Emergency stop is not working, shutting down: {e}")
+        g_stop_threads.set()
+
+def reset_estop():
+    """M999: accept commands again. Returns False while the button is pressed."""
+    with g_estop_lock:
+        if not g_immediate_stop.is_set():
+            return True
+        if gpio_read(EMERGENCY_STOP_PIN) != 1:
+            logger.error("M999: the emergency stop button is still pressed")
+            return False
+        pigs_cmd('procs', g_estop_script_id)
+        pigs_cmd('procd', g_estop_script_id)
+        if not start_estop_script():
+            return False
+        g_immediate_stop.clear()
+        logger.warning("Emergency stop reset. The Z position may be wrong: remove the part from the plate, then home")
+        return True
+
 def init_status_pipe(pipe_path):
     """Initialize the status output pipe"""
     global status_pipe_path
@@ -307,6 +460,11 @@ def execute_gcode(gcode_line, default_speed=default_speed):
     logger.info(f"Executing G-code: {gcode_line}")
     logger.debug(f"Command: {command}, Parameters: {params}")
     write_status(f"EXEC:{gcode_line}")
+
+    if g_immediate_stop.is_set() and command not in ESTOP_ALLOWED:
+        logger.error(f"Rejected during the emergency stop: {gcode_line}")
+        write_status("ERROR: EMERGENCY_STOP")
+        return False
 
     success = False
 
@@ -405,6 +563,14 @@ def execute_gcode(gcode_line, default_speed=default_speed):
         if success:
             logger.info("UV light turned OFF")
             write_status("UV_OFF")
+        if g_exposure_interrupted.is_set():
+            # Once only: the print must not continue with a half-exposed layer
+            g_exposure_interrupted.clear()
+            logger.error("The emergency stop interrupted this exposure")
+            success = False
+
+    elif command == 'M999':  # Reset the emergency stop
+        success = reset_estop()
 
     elif command == 'M119':  # Report endstop status
         top_state = "TRIGGERED" if top_triggered() else "OPEN"
@@ -419,6 +585,10 @@ def execute_gcode(gcode_line, default_speed=default_speed):
         write_status("ERROR: UNSUPPORTED_COMMAND")
         success = False
     
+    if g_immediate_stop.is_set() and command not in ESTOP_ALLOWED:
+        logger.error(f"Interrupted by the emergency stop: {gcode_line}")
+        success = False
+
     # Report final execution status
     if success:
         write_status("OK")
@@ -486,6 +656,9 @@ def home_motor(speed=default_speed, direction="d"):
     return steps_moved
 
 def move_motor(direction, steps, speed, use_endstops, disable_at_end=False):
+
+    if g_immediate_stop.is_set():
+        return 0
 
     _top_triggered = top_triggered()
     _bottom_triggered = bottom_triggered()
@@ -745,9 +918,6 @@ def execute_gcode_from_pipe_with_queue(pipe_path="/run/open-nano-sla/mcin", defa
     logger.info("Send G-code commands to the pipe using: echo 'G1 Z10' > /run/open-nano-sla/mcin")
     logger.info("Press Ctrl+C to stop the service")
     
-    # Reset stop event
-    g_stop_threads.clear()
-    
     # Start reader thread
     reader_thread = threading.Thread(
         target=read_gcode_from_pipe,
@@ -836,7 +1006,15 @@ if __name__ == "__main__":
         print(f"Cannot use input pipe {args.pipe_path}", file=sys.stderr)
         sys.exit(1)
 
+    if not wait_for_pigpiod():
+        logger.critical("pigpiod is not running")
+        sys.exit(1)
+    delete_old_scripts()
     init_gpio()
+    if not start_estop_script():
+        logger.critical("Cannot start the emergency stop, exiting")
+        sys.exit(1)
+    threading.Thread(target=monitor_estop, daemon=True).start()
 
     if args.check:
         check_endstops()

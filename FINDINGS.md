@@ -32,13 +32,13 @@ For each layer, `print.py` shows the image, turns UV on, waits for the exposure 
 
 ## Findings
 
-Seven problems from the code review, most important first. Numbers 1, 2, 5, 6 and 7 are fixed; the first two could leave the UV light on (see UV safety).
+Seven problems from the code review, most important first. All except number 4 are fixed; the first two could leave the UV light on (see UV safety).
 
 | # | Problem | Effect | Where |
 | --- | --- | --- | --- |
 | 1 | **Fixed.** Failures called `os.abort()`, which skips the Python cleanup handler | If `M5` (UV off) failed, nothing tried again and UV could stay on | `print.py` 408, 416, 427, 431 |
 | 2 | **Fixed.** Opening the status pipe blocked, so the 60 s timeout in `send_gcode` did not cover it | A missed `OK` could hang the print forever. After `M3`, UV stayed on | `print.py` 104–112 |
-| 3 | `g_immediate_stop` is checked but never set | There is no working emergency stop | `mc.py` 158, 310, 436 |
+| 3 | **Fixed.** `g_immediate_stop` was checked but never set | There was no working emergency stop. See Emergency stop in the README | `mc.py` 158, 310, 436 |
 | 4 | Moves stop when the endstop pin is high, but the status check reports "triggered" when it is low | `M119` and `--check` probably report the opposite of the real state, if homing works on the machine | `mc.py` 353–363, 428 |
 | 5 | **Fixed.** `.sl1` files were extracted to `/tmp/<name>` without clearing it first | A shorter re-slice with the same name could print leftover layers | `display.py` 181–182 |
 | 6 | **Fixed.** The G-code reader took one line each time it opened the pipe | Later lines of a multi-line write could be lost, such as in the README's multi-command example | `mc.py` 492–496, `README.md` 188 |
@@ -60,6 +60,7 @@ UV is turned off in each of these cases:
 | `mc.py` does not answer `M5` | `print.py` writes the GPIO directly through `pigs`, after at most 25 s |
 | `print.py` is killed or hangs | `mc.py`, 10 s after the exposure should have ended (`M3 P<ms>`) |
 | Writing the GPIO fails | `mc.py` retries every second and reports `ERROR`, not `OK` |
+| Emergency stop button is pressed | A script inside `pigpiod`, after 50 ms, even if `mc.py` hangs |
 | `mc.py` is stopped | `mc.py` turns UV off as it exits |
 | `mc.py` crashes | supervisor restarts it, and UV is turned off at startup |
 | Touchscreen program is stopped with FLOOD or TEST on | `display.py` sends `M5` as it exits |
@@ -95,9 +96,11 @@ The screen's RESET pin was not held high, and the code does not drive it. Connec
 
 ## Status
 
-- **Fixed:** findings 1, 2, 5, 6 and 7, the deleted pipes and the blank touchscreen.
-- **Open:** findings 3 and 4, and the under-voltage.
-- **Not tested:** the new code has not been run with the motor, UV light or LCD connected.
+- **Fixed:** findings 1, 2, 3, 5, 6 and 7, the deleted pipes and the blank touchscreen.
+- **Open:** finding 4, and the under-voltage.
+- **Not tested:** the new code has not been run with the motor, UV light or LCD connected. The emergency stop was tested by pulling GPIO27 low in software, not with a real button.
 - **Not reviewed:** the CAD files and the scripts in `misc/`.
+
+With nothing connected, both endstop pins read high because of external pull-ups. `G0` and homing therefore stop at once when an endstop is unplugged, which suits normally closed switches. `M119` reports the same state as OPEN.
 
 Finding 4 needs a check on the machine: press each endstop by hand and compare the `M119` report.
