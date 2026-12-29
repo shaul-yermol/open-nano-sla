@@ -526,20 +526,29 @@ class PrintingScreen(Screen):
     """Displays live printing status: file, layer progress, and timing.
 
     Call ``update()`` periodically to refresh the displayed values.
-    The screen has a single CANCEL button.
+    The buttons depend on the status:
+      OK                CANCEL, and PAUSE once the first layer has started
+      PAUSING, PAUSED   CANCEL and RESUME
+      DONE, FAILED      CLOSE
     """
 
     CANCEL_LABEL = "CANCEL"
+    PAUSE_LABEL = "PAUSE"
+    RESUME_LABEL = "RESUME"
+    CLOSE_LABEL = "CLOSE"
 
     def __init__(self):
         super().__init__(name="printing", buttons=[], title="PRINTING")
         # ── public state – set these before / during the print ──
         self.filename: str = ""
-        self.status: str = "OK"             # "OK" or "ERROR"
+        self.status: str = "OK"             # see the class description
         self.total_layers: int = 0
         self.current_layer: int = 0
         self.start_time: float = 0.0        # time.time() when print began
         self.estimated_total: int = 0        # total estimated seconds
+        self.paused_at: float = 0.0         # time.time() when the pause began, or 0
+        self.paused_seconds: float = 0.0    # earlier pauses, not counted as elapsed
+        self.end_time: float = 0.0          # time.time() when the print ended, or 0
         self._build_buttons()
 
     # -- public helpers ----------------------------------------------------
@@ -554,6 +563,35 @@ class PrintingScreen(Screen):
         self.current_layer = 0
         self.start_time = _time.time()
         self.estimated_total = estimated_total
+        self.paused_at = 0.0
+        self.paused_seconds = 0.0
+        self.end_time = 0.0
+        self._build_buttons()
+
+    @property
+    def finished(self) -> bool:
+        return self.status in ("DONE", "FAILED")
+
+    def elapsed(self) -> int:
+        """Printing time in seconds, without pauses"""
+        import time as _time
+        if not self.start_time:
+            return 0
+        now = self.end_time or self.paused_at or _time.time()
+        return int(now - self.start_time - self.paused_seconds)
+
+    def set_status(self, status: str):
+        """Change the status and the buttons that go with it"""
+        import time as _time
+        if self.paused_at and status != "PAUSED":
+            self.paused_seconds += _time.time() - self.paused_at
+            self.paused_at = 0.0
+        if status == "PAUSED" and not self.paused_at:
+            self.paused_at = _time.time()
+        if status in ("DONE", "FAILED") and not self.end_time:
+            self.end_time = _time.time()
+        self.status = status
+        self._build_buttons()
 
     def set_progress(self, current_layer: int, total_layers: int | None = None,
                      status: str | None = None):
@@ -561,26 +599,35 @@ class PrintingScreen(Screen):
         self.current_layer = current_layer
         if total_layers is not None:
             self.total_layers = total_layers
-        if status is not None:
-            self.status = status
+        self.set_status(status if status is not None else self.status)
 
     # -- drawing -----------------------------------------------------------
 
     def _build_buttons(self):
         font = ImageFont.truetype(_DEFAULT_FONT_PATH, 16)
-        btn_w, btn_h = 140, 44
-        bx = (SCREEN_W - btn_w) // 2
+        grey, green, red = (60, 60, 60), (40, 100, 40), (120, 30, 30)
+        if self.finished:
+            items = [(self.CLOSE_LABEL, grey)]
+        elif self.status in ("PAUSING", "PAUSED"):
+            items = [(self.RESUME_LABEL, green), (self.CANCEL_LABEL, red)]
+        elif self.total_layers > 0:
+            items = [(self.PAUSE_LABEL, grey), (self.CANCEL_LABEL, red)]
+        else:
+            # print.py is still starting and can't be paused yet
+            items = [(self.CANCEL_LABEL, red)]
+
+        gap, btn_h = 12, 44
+        btn_w = 140 if len(items) == 1 else (SCREEN_W - 3 * gap) // 2
+        x = (SCREEN_W - len(items) * btn_w - (len(items) - 1) * gap) // 2
         by = SCREEN_H - btn_h - 12
         self.buttons = [
-            Button(x=bx, y=by, w=btn_w, h=btn_h,
-                   label=self.CANCEL_LABEL, font=font,
-                   bg_color=(120, 30, 30)),
+            Button(x=x + i * (btn_w + gap), y=by, w=btn_w, h=btn_h,
+                   label=label, font=font, bg_color=color)
+            for i, (label, color) in enumerate(items)
         ]
 
     def draw(self, canvas: ImageDraw.ImageDraw, image: Image.Image | None = None):
         """Draw the printing status screen."""
-        import time as _time
-
         # background + title + CANCEL button
         super().draw(canvas, image)
 
@@ -605,9 +652,13 @@ class PrintingScreen(Screen):
         y += vlh + 4
 
         # ── status ───────────────────────────────────────────────────
-        status_color = (0, 220, 0) if self.status == "OK" else (255, 40, 40)
+        status_color = {
+            "OK": (0, 220, 0), "DONE": (0, 220, 0),
+            "PAUSING": (255, 200, 0), "PAUSED": (255, 200, 0),
+        }.get(self.status, (255, 40, 40))
+        status_text = "PAUSING at layer end" if self.status == "PAUSING" else self.status
         canvas.text((left, y), "Status:", font=font, fill=(160, 160, 160))
-        canvas.text((left + 60, y), self.status, font=val_font, fill=status_color)
+        canvas.text((left + 60, y), status_text, font=font, fill=status_color)
         y += vlh + 4
 
         # ── layer progress ───────────────────────────────────────────
@@ -630,7 +681,7 @@ class PrintingScreen(Screen):
         y += bar_h + 10
 
         # ── elapsed / estimated time ─────────────────────────────────
-        elapsed = int(_time.time() - self.start_time) if self.start_time else 0
+        elapsed = self.elapsed()
         canvas.text((left, y), "Elapsed:", font=font, fill=(160, 160, 160))
         canvas.text((left + 75, y), _fmt_time(elapsed), font=val_font,
                     fill=(255, 255, 255))

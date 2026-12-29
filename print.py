@@ -107,6 +107,33 @@ def cleanup() -> None:
 	except Exception as e:
 		logger.error(f"Error during cleanup: {e}")
 
+# Set by SIGUSR1 (pause) and cleared by SIGUSR2 (resume)
+pause_requested = False
+
+def pause_handler(signum, frame):
+	"""Pause at the next safe point, or resume"""
+	global pause_requested
+	pause_requested = signum == signal.SIGUSR1
+
+def wait_while_paused(layer, total):
+	"""Safe point: the plate is raised and UV is off. Wait here during a pause.
+
+	The motor stays powered, so the position is kept.
+	"""
+	if not pause_requested:
+		return
+	logger.info(f"Paused after layer {layer}/{total}")
+	ui_informed = False
+	while pause_requested:
+		if not ui_informed:
+			ui_informed = send_ui("PAUSED")
+		# Fails after an emergency stop: the position is lost, so don't go on
+		if not send_gcode('G4 P1', timeout=10):
+			raise PrintError('mc.py stopped accepting commands during the pause')
+		time.sleep(1)
+	logger.info("Resumed")
+	send_ui("RESUMED")
+
 def signal_handler(signum, frame):
 	"""Stop the print. The cleanup runs as SystemExit leaves run_print()."""
 	logger.warning(f"Received signal {signal.Signals(signum).name}, stopping")
@@ -511,6 +538,9 @@ def run_print(processed_files, exp_time, exp_time_first, layer_height, dry_run):
 
 		if not send_gcode(f'G1 Z{raise_Z_amount}'):
 			raise PrintError('Failed to raise Z')
+
+		wait_while_paused(i, len(processed_files))
+
 		down_dist = raise_Z_amount - layer_height
 		if not send_gcode(f'G1 Z-{down_dist}'):
 			raise PrintError('Failed to lower Z')
@@ -571,6 +601,8 @@ if __name__ == '__main__':
 	# Register signal handlers for graceful shutdown
 	signal.signal(signal.SIGINT, signal_handler)   # Ctrl+C
 	signal.signal(signal.SIGTERM, signal_handler)  # Termination signal
+	signal.signal(signal.SIGUSR1, pause_handler)   # Pause
+	signal.signal(signal.SIGUSR2, pause_handler)   # Resume
 	
 	logger.info("=" * 50)
 	logger.info("3D Print Sequence Starting")

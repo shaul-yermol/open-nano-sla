@@ -6,6 +6,7 @@ import sys
 import time
 import select
 import shutil
+import signal
 import stat
 import busio
 import digitalio
@@ -315,6 +316,41 @@ def _on_estop_reset():
     estop_screen.reset_failed = not send_gcode("M999", timeout=10)
     show_screen("estop" if estop_screen.reset_failed else "main")
 
+def _refresh_printing_screen():
+    """Redraw the printing screen if it is the one being shown"""
+    if current_screen.name == "printing":
+        printing_screen.draw(draw, image)
+        disp.image(image, rotation)
+
+def _signal_print(signum) -> bool:
+    """Send a signal to print.py. Returns False if it has ended."""
+    if printer is None or printer.poll() is not None:
+        return False
+    printer.send_signal(signum)
+    return True
+
+def _print_pause():
+    """Pause at the next safe point: print.py replies PAUSED when it gets there."""
+    if _signal_print(signal.SIGUSR1):
+        printing_screen.set_status("PAUSING")
+    _refresh_printing_screen()
+
+def _print_resume():
+    if _signal_print(signal.SIGUSR2):
+        printing_screen.set_status("OK")
+    _refresh_printing_screen()
+
+def _check_print_ended():
+    """Show the result if print.py ended without telling us"""
+    if printer is None or printing_screen.finished:
+        return
+    exit_code = printer.poll()
+    if exit_code is None:
+        return
+    logging.info(f"print.py ended with exit code {exit_code}")
+    printing_screen.set_status("DONE" if exit_code == 0 else "FAILED")
+    _refresh_printing_screen()
+
 BUTTON_ACTIONS = {
     ("main",    "MOVE UP"):  "move_up",
     ("main",    "MOVE DN"):  "move_down",
@@ -346,6 +382,9 @@ BUTTON_ACTIONS = {
     ("estop",   "RESET"):    _on_estop_reset,
 
     ("printing", "CANCEL"):  lambda: _show_confirm("PRINT_CANCEL", "Cancel the current print?", "print_cancel"),
+    ("printing", "PAUSE"):   _print_pause,
+    ("printing", "RESUME"):  _print_resume,
+    ("printing", "CLOSE"):   "main",
 }
 
 
@@ -448,10 +487,13 @@ def _handle_ui_command(line: str):
             total = int(parts[2])
             logging.info(f"UI: layer {current}/{total}")
             printing_screen.set_progress(current_layer=current, total_layers=total)
-            # Refresh screen if printing screen is active
-            if current_screen.name == "printing":
-                printing_screen.draw(draw, image)
-                disp.image(image, rotation)
+            _refresh_printing_screen()
+            _ui_respond("OK")
+
+        elif cmd in ("PAUSED", "RESUMED"):
+            logging.info(f"UI: print {cmd.lower()}")
+            printing_screen.set_status("PAUSED" if cmd == "PAUSED" else "OK")
+            _refresh_printing_screen()
             _ui_respond("OK")
 
         elif cmd == "DONE":
@@ -459,8 +501,7 @@ def _handle_ui_command(line: str):
             printing_screen.set_progress(
                 current_layer=printing_screen.total_layers,
                 status="DONE")
-            printing_screen.draw(draw, image)
-            disp.image(image, rotation)
+            _refresh_printing_screen()
             _ui_respond("OK")
 
         else:
@@ -490,6 +531,7 @@ try:
         if not ensure_named_pipe(UI_CONTROL_PIPE) or not ensure_named_pipe(UI_STATUS_PIPE):
             time.sleep(1)
             continue
+        _check_print_ended()
         try:
             # Open pipe in non-blocking read mode
             fd = os.open(UI_CONTROL_PIPE, os.O_RDONLY | os.O_NONBLOCK)

@@ -33,6 +33,19 @@ python3 print.py --use-console <folder>
 python3 print.py --use-console --dry-run <folder>   # no UV, but the motor moves
 ```
 
+### Pausing
+
+PAUSE on the touchscreen takes effect after the current layer, when the plate is raised and UV is off. The motor stays powered, so the position is kept. RESUME continues with the next layer. For a print started by hand:
+
+```bash
+pkill -USR1 -f print.py   # pause
+pkill -USR2 -f print.py   # resume
+```
+
+A long pause can leave a visible line on the part.
+
+### Before you start
+
 `print.py` does not home the printer. Follow the manual start procedure in [FINDINGS.md](FINDINGS.md) first.
 
 # Set static IP for Raspberry Pi via cmdline.txt
