@@ -1,9 +1,46 @@
+# open-nano-sla
+
+Controller for a DIY SLA resin printer on a Raspberry Pi. An HDMI LCD masks a UV light, and one stepper motor moves the print plate along Z.
+
+| File | Role |
+| --- | --- |
+| `mc.py` | Motor controller: Z axis, endstops and UV light. Reads G-code from a named pipe |
+| `print.py` | Prints a folder of layer images |
+| `display.py`, `ui.py` | Touchscreen program (ILI9341 screen, XPT2046 touch) |
+| `xpt2046.py`, `touch_cal.json` | Touch driver and its calibration (`misc/touch-calib.py`) |
+| `convert_image.py` | Packs three pixels into one RGB pixel, for the 540x2560 screen |
+| `supervisor/` | Services started on boot, and the rule that protects the files in `/tmp` |
+| `config*.txt` | `/boot/firmware/config.txt` for each LCD. `config.txt` is the current one |
+
+Known problems, UV safety and the manual start procedure are in [FINDINGS.md](FINDINGS.md). Screen detection notes are in [HDMI.md](HDMI.md).
+
+## Services
+
+On the Pi, the code is in `/home/shaul/open-nano-dlp`. `supervisor/install.sh` sets up supervisor, which runs `pigpiod`, `mc` and `ui`:
+
+```bash
+sudo supervisorctl status
+sudo supervisorctl restart mc ui
+tail -f /var/log/supervisor/mc.out.log
+```
+
+## Printing
+
+Mount a drive with `.sl1` files under `/mnt` and choose PRINT on the touchscreen, or run `print.py` on a folder with PNG layers and a `config.json` (`expTime`, `expTimeFirst`, `layerHeight`):
+
+```bash
+python3 print.py --use-console <folder>
+python3 print.py --use-console --dry-run <folder>   # no UV, but the motor moves
+```
+
+`print.py` does not home the printer. Follow the manual start procedure in [FINDINGS.md](FINDINGS.md) first.
+
 # Set static IP for Raspberry Pi via cmdline.txt
 
 Example of /boot/cmdline.txt:
 ip=192.168.5.100::192.168.5.101:255.255.255.0:rpi:eth0:off
 
-# Wnable WIFI via cmdline.txt
+# Enable WIFI via cmdline.txt
 
 nmcli networking on
 nmcli device wifi connect 3C:84:6A:58:4C:27 password "your-password"
@@ -64,13 +101,15 @@ The motor controller (`mc.py`) supports the following G-code commands:
 
 - **Z**: Z-axis position in millimeters (relative movement)
   - Positive values move UP
-  - Negative values move DOWN  
-- **F**: Feed rate (speed) in microseconds between steps (optional, default: 600)
+  - Negative values move DOWN
+- **F**: Step delay in microseconds (optional, default: 2000). Lower is faster: the speed is about 5000 / F mm/s, so F2000 is 2.5 mm/s
+
+`G0` stops at the endstop. **`G1` ignores the endstops.**
 
 **Examples:**
 ```gcode
 G1 Z10        # Move up 10mm at default speed
-G0 Z-5 F400   # Move down 5mm at 400µs speed
+G0 Z-5 F4000  # Move down 5mm at half the default speed
 G1 Z2.5       # Move up 2.5mm
 ```
 
@@ -146,6 +185,8 @@ Reports the current state of both endstops:
 - **TRIGGERED**: Endstop is activated
 - **OPEN**: Endstop is not activated
 
+The two states may be reported the wrong way round, see finding 4 in [FINDINGS.md](FINDINGS.md).
+
 **Example Output:**
 ```
 Top endstop (GPIO25): OPEN
@@ -158,7 +199,7 @@ Bottom endstop (GPIO13): TRIGGERED
 ```gcode
 M17           # Enable motor
 G28           # Home to bottom
-G1 Z0.1 F400  # Move to first layer height
+G1 Z0.1       # Move to first layer height
 M3            # Turn on UV light
 G4 P5000      # Expose for 5 seconds
 M5            # Turn off UV light
@@ -219,8 +260,8 @@ python3 mc.py --help
 - `--pipe-path PATH`: Set input pipe path (default: `/tmp/mcin`)
 - `--status-pipe PATH`: Set status output pipe path (default: `/tmp/mcout`)
 - `--log-level LEVEL`: Set logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
-- `--log-file FILE`: Log to file in addition to console
-- `-t TIME`: Set step delay in microseconds (default: 600)
+- `--use-console`: Log to the console instead of syslog
+- `-t TIME`: Set step delay in microseconds (default: 2000)
 
 ### Usage Examples
 ```bash
@@ -230,8 +271,8 @@ python3 mc.py --pipe --log-level DEBUG
 # Use custom pipe paths
 python3 mc.py --pipe --pipe-path /tmp/my_gcode --status-pipe /tmp/my_status
 
-# Log to file with INFO level
-python3 mc.py --pipe --log-file /var/log/motor.log --log-level INFO
+# Log to the console
+python3 mc.py --pipe --use-console
 
 # Quick endstop check
 python3 mc.py --check
@@ -252,8 +293,8 @@ python3 mc.py --home
 
 **Physical Parameters:**
 - **Revolution**: 2mm per revolution
-- **Microstepping**: 1/1 (full step)
-- **Steps per revolution**: 200 steps
+- **Microstepping**: 1/32
+- **Steps per revolution**: 200 full steps, 6400 microsteps
 
 ### Status Output Format
 
@@ -272,14 +313,17 @@ MOVE_COMPLETE:<direction>:<distance>mm:<steps>steps
 HOME_COMPLETE:<direction>
 ```
 
-**Queue Status:**
+**Other:**
 ```
-QUEUED:<gcode_command>   # Command added to queue
+MOTOR_ENABLED, MOTOR_DISABLED
+UV_ON, UV_OFF
+ENDSTOPS:TOP=<state>,BOTTOM=<state>
 ```
 
 ### Error Handling
 
-**Common Error Messages:**
+The status pipe reports only `ERROR`. The reason is in the log:
+
 - `Invalid G-code: <command>` - Unrecognized command format
 - `Unsupported G-code command: <command>` - Command not implemented  
 - `No Z parameter found in G-code command` - Missing required Z parameter

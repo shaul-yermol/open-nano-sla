@@ -5,6 +5,7 @@ import os
 import sys
 import time
 import select
+import shutil
 import stat
 import busio
 import digitalio
@@ -160,6 +161,25 @@ def on_led(led_name: str):
             logging.error("Failed to switch UV for TEST")
             test_state = True  # may be on: the next press sends M5
 
+# Layers of the current print. Excluded from the /tmp cleanup in
+# supervisor/tmpfiles.d/open-nano-sla.conf
+JOB_DIR = "/tmp/open-nano-sla-job"
+
+# print.py process of the current print
+printer = None
+
+def extract_job(file_path: str) -> str:
+    """Unpack a .sl1 file into an empty JOB_DIR and return the folder.
+
+    Files from an earlier print must not stay: print.py prints every PNG
+    it finds in the folder.
+    """
+    with zipfile.ZipFile(file_path, 'r') as zip_ref:
+        if os.path.lexists(JOB_DIR):
+            shutil.rmtree(JOB_DIR)
+        zip_ref.extractall(JOB_DIR)
+    return JOB_DIR
+
 def on_print(file_path: str) -> bool:
     """Start printing the given file."""
     logging.info(f"Starting print job: {file_path}")
@@ -174,21 +194,21 @@ def on_print(file_path: str) -> bool:
         logging.error(f"Invalid file type (expected .sl1): {file_path}")
         return False
 
+    global printer
+    if printer is not None and printer.poll() is None:
+        logging.error("A print is already running")
+        return False
+
     try:
 
         # Get the filename without path and extension for display/logging purposes
         filename = os.path.basename(file_path)
         logging.info(f"Preparing to print file: {filename}")
 
-        # Unzip the file if it's a .sl1 archive:        
-        with zipfile.ZipFile(file_path, 'r') as zip_ref:
-            # Extract to /tmp/ + filename without extension
-            extract_path = os.path.join("/tmp", os.path.splitext(filename)[0])
-            zip_ref.extractall(extract_path)
-            logging.info(f"Extracted {filename} to {extract_path}")
+        extract_path = extract_job(file_path)
+        logging.info(f"Extracted {filename} to {extract_path}")
         
         # run print.py in a subprocess and continue immediately (print.py will communicate back via the UI pipe)
-        global printer
         printer = subprocess.Popen(["python3", "print.py", "--log-level=DEBUG", extract_path]) # "--dry-run",
         logging.info(f"Started print.py subprocess for: {extract_path}")
 
