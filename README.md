@@ -210,7 +210,7 @@ python3 mc.py --help
 ```
 
 **Available Options:**
-- `--check`: Check endstop status and exit
+- `--check`: Check endstop status and exit (only one `mc.py` can run at a time; if the service is running, send `M119` instead)
 - `--home`: Home motor to bottom endstop and exit
 - `--unhome`: Home motor to top endstop and exit  
 - `--pipe`: Start G-code pipe service (main mode)

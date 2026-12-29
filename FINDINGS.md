@@ -1,6 +1,6 @@
 # Code review findings
 
-2026-12-29, reviewed at commit `7e0e308`.
+2026-12-29, reviewed at commit `7e0e308`. Line numbers refer to that commit.
 
 ## How the system works
 
@@ -32,7 +32,7 @@ The `G28` homing call in `print.py` (line 388) is commented out on purpose. The 
 
 ## Findings
 
-Seven problems, most important first. The first two can leave the UV light on.
+Seven problems from the code review, most important first. The first two can leave the UV light on. Number 6 is fixed.
 
 | # | Problem | Effect | Where |
 | --- | --- | --- | --- |
@@ -41,7 +41,7 @@ Seven problems, most important first. The first two can leave the UV light on.
 | 3 | `g_immediate_stop` is checked but never set | There is no working emergency stop | `mc.py` 158, 310, 436 |
 | 4 | Moves stop when the endstop pin is high, but the status check reports "triggered" when it is low | `M119` and `--check` probably report the opposite of the real state, if homing works on the machine | `mc.py` 353–363, 428 |
 | 5 | `.sl1` files are extracted to `/tmp/<name>` without clearing it first | A shorter re-slice with the same name can print leftover layers | `display.py` 181–182 |
-| 6 | The G-code reader takes one line each time it opens the pipe | Later lines of a multi-line write can be lost, so the README's multi-command example is unreliable | `mc.py` 492–496, `README.md` 188 |
+| 6 | **Fixed.** The G-code reader took one line each time it opened the pipe | Later lines of a multi-line write could be lost, such as in the README's multi-command example | `mc.py` 492–496, `README.md` 188 |
 | 7 | Docs do not match the code | See below | `README.md` 68, 221, 253 |
 
 Documentation mismatches:
@@ -50,8 +50,35 @@ Documentation mismatches:
 - **Default speed:** the README says 600 µs. The code uses 2000 µs.
 - **Missing scripts:** `.github/copilot-instructions.md` mentions `send_gcode_udp.py` and `test_queue_system.py`, which are not in the repository.
 
+## Found on the device
+
+Found on the Pi on 2026-12-29, with only the touchscreen connected.
+
+### Fixed: pipes deleted while the programs run
+
+`display.py` used 100% CPU, and `mc.py` could no longer receive commands.
+
+- **Cause:** the Pi has no clock battery, so it booted with an old date (23 October) and created the pipes with it. Network time then moved the clock to 29 December. The daily systemd cleanup of `/tmp` removes files older than 10 days, so it deleted all four pipes. `display.py` then retried the missing pipe with no pause.
+- **Cleanup rule:** `supervisor/tmpfiles.d/open-nano-sla.conf` excludes the four pipes from the cleanup. `supervisor/install.sh` installs it to `/etc/tmpfiles.d/`.
+- **Recovery:** `mc.py` and `display.py` recreate a pipe that is deleted or replaced by a plain file, and wait 1 s after a pipe error.
+- **Sending:** `print.py` never creates a missing pipe as a plain file. It retries until `mc.py` is reading, up to its timeout, so an `M5` (UV off) is not lost while a pipe is being recreated.
+- **Joined commands:** commands sent without a newline that arrive together (`M3M5`) are split and all run.
+- **One instance:** a second `mc.py` refuses to start, before it touches the GPIO. Before this, even `--check` during a print turned the UV and motor off.
+- **Tested on the Pi:** the pipes survived a simulated cleanup. After all four were deleted by hand, both programs recreated them and answered commands. `display.py` used about 9% CPU.
+
+### Fixed: blank touchscreen with the backlight on
+
+The screen's RESET pin was not held high, and the code does not drive it. Connecting RESET to 3.3V (physical pin 17) fixed it. Software therefore cannot reset the screen; if it ever comes up blank after power-on, wire RESET to a free GPIO and reset it from `display.py`.
+
+### Open: under-voltage
+
+`vcgencmd get_throttled` reports `0x50005`: the supply voltage is too low and the Pi is throttled, even with only the touchscreen connected. Use a better 5V supply and a short, thick cable before connecting the motor, UV light and LCD.
+
 ## Status
 
-No fixes have been made. The findings come from reading the code; nothing was run on the printer. The CAD files and the scripts in `misc/` were not reviewed.
+- **Fixed:** finding 6, the deleted pipes and the blank touchscreen.
+- **Open:** findings 1–5 and 7, and the under-voltage.
+- **Not tested:** motor movement, UV and printing have not been run with the new code.
+- **Not reviewed:** the CAD files and the scripts in `misc/`.
 
 Finding 4 needs a check on the machine: press each endstop by hand and compare the `M119` report.

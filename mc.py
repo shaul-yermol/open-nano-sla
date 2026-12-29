@@ -15,7 +15,9 @@ from threading import Lock
 import logging
 import logging.handlers
 import errno
-import posix
+import select
+import socket
+import stat
 
 # Configure logging with syslog
 def setup_logging(log_level='INFO', use_syslog=True):
@@ -140,9 +142,6 @@ def init_gpio():
     
     logger.info("GPIO initialization complete")
 
-# Initialize GPIO on module load
-init_gpio()
-
 # Data class for G-code commands
 @dataclass
 class GCodeCommand:
@@ -150,8 +149,14 @@ class GCodeCommand:
     line_number: int
     timestamp: float
 
+# Default pipe paths
+DEFAULT_PIPES = ("/tmp/mcin", "/tmp/mcout")
+
+# Seconds of silence after which a line without a newline counts as complete
+UNTERMINATED_LINE_DELAY = 0.05
+
 # Global variables
-status_pipe = None
+status_pipe_path = None
 g_gcode_queue = queue.Queue()
 g_stop_threads = threading.Event()
 g_pause_execution = threading.Event()
@@ -159,38 +164,43 @@ g_immediate_stop = threading.Event()
 
 def init_status_pipe(pipe_path):
     """Initialize the status output pipe"""
-    global status_pipe
+    global status_pipe_path
     logger.info(f"Initializing status output pipe: {pipe_path}")
     if pipe_path:
         try:
             # Create the named pipe if it doesn't exist
-            if not os.path.exists(pipe_path):
-                os.mkfifo(pipe_path)
-                os.chmod(pipe_path, 0o666)
-                logger.info(f"Created status output pipe: {pipe_path}")
-            status_pipe = pipe_path
+            if not create_named_pipe(pipe_path):
+                status_pipe_path = None
+                return False
+            status_pipe_path = pipe_path
             return True
         except Exception as e:
             logger.warning(f"Failed to initialize status pipe {pipe_path}: {e}")
-            status_pipe = None
+            status_pipe_path = None
             return False
     return False
 
 def write_status(message):
     """Write status message to output pipe if available"""
-    global status_pipe
-    if status_pipe:
+    global status_pipe_path
+    if status_pipe_path:
+        # The pipe can be deleted while we run (e.g. by a /tmp cleanup)
+        if not is_fifo(status_pipe_path):
+            logger.warning(f"Status pipe {status_pipe_path} is missing, recreating it")
+            if not create_named_pipe(status_pipe_path):
+                return
         try:
-            pipe = posix.open(status_pipe, posix.O_RDWR)
-            # write to pipe
-            logger.debug(f"Writing to status pipe: {message}")
-            os.write(pipe, f"{message}\n".encode())
-            time.sleep(0.1)
-            os.close(pipe)
+            fd = os.open(status_pipe_path, os.O_RDWR)
+            try:
+                logger.debug(f"Writing to status pipe: {message}")
+                os.write(fd, f"{message}\n".encode())
+                # Give the reader time to open the pipe: closing it with no
+                # reader discards the message
+                time.sleep(0.1)
+            finally:
+                os.close(fd)
         except Exception as e:
             logger.warning(f"Failed to write to status pipe: {e}")
-            # Try to reinitialize the pipe
-            status_pipe = None
 
 def parse_gcode(gcode_line):
     """Parse a G-code line and extract command and parameters"""
@@ -461,71 +471,160 @@ def move_motor(direction, steps, speed, use_endstops, disable_at_end=False):
     
     return steps_moved
 
-def create_named_pipe(pipe_path="/tmp/mcin"):
-    """Create a named pipe (FIFO) for G-code input"""
+def is_fifo(path):
+    """Return True if path exists and is a named pipe.
+
+    A plain file can appear in place of a deleted pipe, because
+    open(path, 'w') in another process creates one.
+    """
     try:
-        # Remove existing pipe if it exists
-        if os.path.exists(pipe_path):
+        return stat.S_ISFIFO(os.stat(path).st_mode)
+    except OSError:
+        return False
+
+def is_same_file(fd, path):
+    """Return True if the open descriptor fd still refers to path"""
+    try:
+        return os.path.samestat(os.fstat(fd), os.stat(path))
+    except OSError:
+        return False
+
+def create_named_pipe(pipe_path="/tmp/mcin"):
+    """Make sure pipe_path is a named pipe, creating it if needed.
+
+    A plain file is replaced only at the default pipe paths, where a shell
+    redirect can create one by accident. Any other file is left alone.
+    """
+    if is_fifo(pipe_path):
+        return True
+    try:
+        if os.path.lexists(pipe_path):
+            if pipe_path not in DEFAULT_PIPES or not os.path.isfile(pipe_path):
+                logger.error(f"{pipe_path} exists and is not a named pipe, refusing to replace it")
+                return False
+            logger.warning(f"Replacing plain file {pipe_path} with a named pipe")
             os.unlink(pipe_path)
-        
-        # Create named pipe
+
         os.mkfifo(pipe_path)
-        logger.info(f"Created named pipe: {pipe_path}")
-        
         # Set permissions so other processes can write to it
         os.chmod(pipe_path, 0o666)
-        
+        logger.info(f"Created named pipe: {pipe_path}")
         return True
-    except Exception as e:
+    except OSError as e:
         logger.error(f"Error creating named pipe {pipe_path}: {e}")
         return False
 
-def read_gcode_from_pipe(pipe_path="/tmp/mcin"):
-    """Read G-code commands from named pipe and add them to the queue"""
-    logger.info(f"Reading G-code from named pipe: {pipe_path}")
-    
-    line_number = 1
-    
+def acquire_instance_lock():
+    """Return a lock object, or None if another mc.py is running.
+
+    An abstract socket leaves no file behind for a /tmp cleanup to delete, and
+    the kernel releases it when the process ends.
+    """
+    lock = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM)
     try:
-        # Open the named pipe for reading
-        while not g_stop_threads.is_set():
-            with open(pipe_path, 'r') as pipe:
-                try:
-                    logger.debug("Waiting for G-code command...")
-                    # Read line from pipe (blocking)
-                    line = pipe.readline()
-                    
-                    # If readline returns empty string, pipe was closed by writer
-                    if not line:
-                        logger.debug("Pipe closed by writer, reopening...")
-                        continue
-                    
-                    line = line.strip()
-                    
-                    # Skip empty lines and comments
-                    if not line or line.startswith(';') or line.startswith('#'):
-                        continue
-                    
-                    logger.info(f"Received G-code[{line_number}]: {line}")
-                    
-                    # Create command object and add to queue
-                    command = GCodeCommand(
-                        line=line,
-                        line_number=line_number,
-                        timestamp=time.time()
-                    )
-                    g_gcode_queue.put(command)
-                    # write_status(f"QUEUED:{line}")
-                    
-                    line_number += 1
-                    
-                except KeyboardInterrupt:
-                    logger.info("Stopping G-code pipe reader...")
-                    break
-                    
-    except Exception as e:
-        logger.error(f"Error reading G-code from pipe {pipe_path}: {e}")
-    
+        lock.bind("\0open-nano-sla-mc")
+        return lock
+    except OSError as e:
+        lock.close()
+        if e.errno != errno.EADDRINUSE:
+            raise
+        return None
+
+def split_commands(line):
+    """Split a line into single commands.
+
+    Writes without a newline can arrive joined ("M3M5"). Running only the
+    first command could leave the UV light on.
+    """
+    code = line.split(';', 1)[0].strip()
+    starts = [m.start() for m in re.finditer(r'(?<![A-Za-z])[GMgm]\d+', code)]
+    if len(starts) < 2 or starts[0] != 0:
+        return [line]
+    return [code[i:j].strip() for i, j in zip(starts, starts[1:] + [None])]
+
+def queue_gcode_line(line, line_number):
+    """Queue the commands of one line. Returns the next line number."""
+    line = line.strip()
+    if not line or line.startswith(';') or line.startswith('#'):
+        return line_number
+
+    for command in split_commands(line):
+        logger.info(f"Received G-code[{line_number}]: {command}")
+        g_gcode_queue.put(GCodeCommand(
+            line=command,
+            line_number=line_number,
+            timestamp=time.time()
+        ))
+        line_number += 1
+    return line_number
+
+def read_stray_file(path):
+    """Return the lines of a plain file written in place of a deleted pipe"""
+    if path not in DEFAULT_PIPES or not os.path.isfile(path):
+        return []
+    with open(path, errors="replace") as f:
+        return f.read().splitlines()
+
+def read_leftover(fd):
+    """Return what is still unread in a pipe that was deleted"""
+    try:
+        return os.read(fd, 65536)
+    except BlockingIOError:
+        return b""
+
+def read_gcode_from_pipe(pipe_path="/tmp/mcin"):
+    """Read G-code commands from named pipe and add them to the queue.
+
+    The pipe stays open between commands, so no line of a multi-line write is
+    lost. It is checked at least once a second and recreated if it was deleted.
+    """
+    logger.info(f"Reading G-code from named pipe: {pipe_path}")
+
+    line_number = 1
+    fd = None
+    pending = b""
+
+    while not g_stop_threads.is_set():
+        try:
+            if fd is not None and not is_same_file(fd, pipe_path):
+                logger.warning(f"Pipe {pipe_path} was deleted or replaced, reopening")
+                pending += read_leftover(fd)
+                os.close(fd)
+                fd = None
+                for line in pending.decode(errors="replace").splitlines():
+                    line_number = queue_gcode_line(line, line_number)
+                pending = b""
+
+            if fd is None:
+                stray_lines = read_stray_file(pipe_path)
+                if not create_named_pipe(pipe_path):
+                    time.sleep(1)
+                    continue
+                for line in stray_lines:
+                    line_number = queue_gcode_line(line, line_number)
+                # O_RDWR: opening doesn't block, and there is no end-of-file
+                # each time a writer closes the pipe
+                fd = os.open(pipe_path, os.O_RDWR | os.O_NONBLOCK)
+
+            readable, _, _ = select.select(
+                [fd], [], [], UNTERMINATED_LINE_DELAY if pending else 1.0)
+            if readable:
+                pending += os.read(fd, 4096)
+                *lines, pending = pending.split(b"\n")
+            else:
+                # Nothing more is coming: accept a line sent without a newline
+                lines, pending = [pending], b""
+
+            for line in lines:
+                line_number = queue_gcode_line(line.decode(errors="replace"), line_number)
+
+        except OSError as e:
+            logger.error(f"Error reading G-code from pipe {pipe_path}: {e}")
+            time.sleep(1)
+
+    if fd is not None:
+        os.close(fd)
+
     logger.info("G-code pipe reader stopped.")
 
 def process_gcode_queue(default_speed=default_speed):
@@ -646,8 +745,30 @@ if __name__ == "__main__":
         logger.info(f"Input pipe: {args.pipe_path}")
     logger.info("=" * 50)
 
+    if not (args.check or args.home or args.unhome or args.pipe):
+        parser.print_help()
+        sys.exit(0)
+
+    # Before touching the GPIO: init_gpio() turns UV and the motor off, which
+    # would disturb a print run by another instance
+    instance_lock = acquire_instance_lock()
+    if instance_lock is None:
+        message = "Another mc.py is running. Send it G-code instead, e.g. M119 for endstop status."
+        logger.error(message)
+        print(message, file=sys.stderr)
+        sys.exit(1)
+
     # Initialize status output pipe
-    init_status_pipe(args.status_pipe)
+    if args.status_pipe and not init_status_pipe(args.status_pipe):
+        print(f"Cannot use status pipe {args.status_pipe}", file=sys.stderr)
+        sys.exit(1)
+
+    # A plain file left at the input path is stale: never run old commands
+    if args.pipe and not create_named_pipe(args.pipe_path):
+        print(f"Cannot use input pipe {args.pipe_path}", file=sys.stderr)
+        sys.exit(1)
+
+    init_gpio()
 
     if args.check:
         check_endstops()
@@ -659,26 +780,20 @@ if __name__ == "__main__":
         home_motor(args.time, "u")
         write_status("OK")
     elif args.pipe:
-        # Create the named pipe and start service
-        if not create_named_pipe(args.pipe_path):
-            logger.error("Failed to create named pipe.")
-            exit(-1)
         try:
             execute_gcode_from_pipe_with_queue(args.pipe_path, args.time)
         except Exception as e:
             logger.error(f"Error running G-code service: {e}")
         finally:
             # Clean up: remove the named pipes
-            if os.path.exists(args.pipe_path):
+            if is_fifo(args.pipe_path):
                 os.unlink(args.pipe_path)
                 logger.info(f"Removed named pipe: {args.pipe_path}")
             
             # Close status pipe
-            # if status_pipe:
-            #     status_pipe.close()
-    else:
-        parser.print_help()
-    
+            # if status_pipe_path:
+            #     status_pipe_path.close()
+
     # Final cleanup - close status pipe if still open
-    # if status_pipe:
-    #     status_pipe.close()
+    # if status_pipe_path:
+    #     status_pipe_path.close()

@@ -12,6 +12,7 @@ import logging
 import logging.handlers
 import select
 import signal
+import stat
 
 mc_control_pipe = '/tmp/mcin'
 mc_status_pipe = '/tmp/mcout'
@@ -101,12 +102,35 @@ def signal_handler(signum, frame):
 	logger.info("Exiting...")
 	sys.exit(-1 * signum)
 
+def write_to_pipe(path, text, timeout):
+	"""Write text to a named pipe, waiting up to timeout seconds for its reader.
+
+	Never creates the file: a command written to a plain file would be lost.
+	Returns False if the pipe did not become available in time.
+	"""
+	deadline = time.time() + timeout
+	while True:
+		try:
+			fd = os.open(path, os.O_WRONLY | os.O_NONBLOCK)
+			try:
+				if stat.S_ISFIFO(os.fstat(fd).st_mode):
+					os.write(fd, text.encode())
+					return True
+			finally:
+				os.close(fd)
+		except OSError as e:
+			logger.debug(f"Pipe {path} is not ready: {e}")
+		if time.time() >= deadline:
+			logger.error(f"Pipe {path} is not available, not sent: {text.strip()}")
+			return False
+		time.sleep(0.1)
+
 def send_gcode(command, timeout=60):
 	"""Send G-code command to mc.py and wait for response"""
 	logger.debug(f"Sending G-code command: {command}")
-	with open(mc_control_pipe, 'w') as pipe:
-		pipe.write(command + '\n')
 	start = time.time()
+	if not write_to_pipe(mc_control_pipe, command + '\n', timeout):
+		return False
 	while time.time() - start < timeout:
 		try:
 			with open(mc_status_pipe, 'r') as status:
@@ -140,9 +164,9 @@ def send_ui(command, timeout=1):
 	"""
 	try:
 		logger.debug(f"Sending UI command: {command}")
-		with open(ui_control_pipe, 'w') as pipe:
-			pipe.write(command + '\n')
 		start = time.time()
+		if not write_to_pipe(ui_control_pipe, command + '\n', timeout):
+			return False
 		while time.time() - start < timeout:
 			try:
 				with open(ui_status_pipe, 'r') as status:

@@ -5,6 +5,7 @@ import os
 import sys
 import time
 import select
+import stat
 import busio
 import digitalio
 from board import SCK, MOSI, MISO, D8, D7, D1, D2
@@ -370,6 +371,17 @@ def create_named_pipe(pipe_path="/tmp/mcin"):
         logger.error(f"Error creating named pipe {pipe_path}: {e}")
         return False
 
+def ensure_named_pipe(pipe_path):
+    """Recreate the pipe if it was deleted (e.g. by a /tmp cleanup) or replaced
+    by a plain file. Returns True if the pipe is usable."""
+    try:
+        if stat.S_ISFIFO(os.stat(pipe_path).st_mode):
+            return True
+    except OSError:
+        pass
+    logger.warning(f"Pipe {pipe_path} is missing, recreating it")
+    return create_named_pipe(pipe_path)
+
 create_named_pipe(UI_CONTROL_PIPE)
 create_named_pipe(UI_STATUS_PIPE)
 
@@ -427,6 +439,9 @@ show_screen("main")
 
 # ── Main loop: poll the UI pipe for commands ─────────────────────────────
 while True:
+    if not ensure_named_pipe(UI_CONTROL_PIPE) or not ensure_named_pipe(UI_STATUS_PIPE):
+        time.sleep(1)
+        continue
     try:
         # Open pipe in non-blocking read mode
         fd = os.open(UI_CONTROL_PIPE, os.O_RDONLY | os.O_NONBLOCK)
@@ -436,10 +451,12 @@ while True:
                 logging.debug("UI pipe has data to read")
                 for line in pipe:
                     _handle_ui_command(line)
-    except OSError:
-        # No writer on the pipe yet – that's fine
+    except OSError as e:
+        logging.warning(f"Cannot read UI pipe: {e}")
+        time.sleep(1)  # never retry in a tight loop
         continue
     except Exception as e:
         logging.error(f"Error reading UI pipe: {e}")
+        time.sleep(1)
         continue
 
