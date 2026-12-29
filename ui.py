@@ -1,3 +1,5 @@
+#!/usr/bin/env python3
+
 """
 UI module for the SLA printer's 240x320 LCD display.
 Provides a generic Button class and screen-drawing helpers.

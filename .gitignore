@@ -5,3 +5,8 @@ cad/stl/**
 remote/**
 **.gcode
 **.FCBak
+# Third-party clones (see README, UI dependencies)
+Adafruit_CircuitPython_RGB_Display/
+XPT2046-Python/
+# Unpacked FreeCAD project data
+cad/sla/
