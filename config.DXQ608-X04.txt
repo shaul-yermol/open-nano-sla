@@ -1,0 +1,68 @@
+# https://willmatthews.xyz/posts/xorg-mipi-and-me/
+#MONOCHROME 540×2560 (1620×2560) LCD CONFIGURATION!
+
+#LCD CONFIGURATION START
+
+hdmi_ignore_edid=0xa5000080
+hdmi_group=2
+hdmi_cvt=540 2560 0
+hdmi_mode=87
+
+hdmi_pixel_freq_limit=400000000
+hdmi_timings=540 0 70 10 56 2560 0 50 2 20 00 0 0 0 115570000 0
+hdmi_drive=2
+hdmi_force_hotplug=1
+disable_overscan=1
+
+max_framebuffer_width=2560
+max_framebuffer_height=2560
+framebuffer_width=540
+framebuffer_height=2560
+framebuffer_depth=24
+framebuffer_ignore_alpha=1
+config_hdmi_boost=4
+display_rotate=0
+gpu_mem=64
+dtparam=audio=off
+
+#LCD CONFIGURATION END
+
+
+
+# DX608-X03 Display Settings
+hdmi_pixel_freq_limit=400000000
+hdmi_timings=540 0 70 10 56 2560 0 50 2 20 0 0 0 50 0 89750000 0
+hdmi_drive=2
+disable_overscan=1
+max_framebuffer_width=2560
+max_framebuffer_height=2560
+display_rotate=0
+framebuffer_width=540
+framebuffer_height=2560
+dtparam=audio=off
+
+
+
+
+
+# Force HDMI connection and Hotplug
+hdmi_force_hotplug=1
+hdmi_drive=1
+
+# Display Timings for LS055R1SX04 (2560x1440)
+hdmi_group=2
+hdmi_mode=87
+hdmi_timings=1440 0 50 10 35 2560 0 4 2 0 0 0 50 198000000 0
+hdmi_pixel_freq_limit=500000000
+
+# Framebuffer Configuration
+max_framebuffer_width=1440
+max_framebuffer_height=2560
+framebuffer_width=1440
+framebuffer_height=2560
+framebuffer_depth=32
+framebuffer_ignore_alpha=1
+
+# GPU Memory & Rotation (Portrait)
+gpu_mem=256
+display_rotate=0x10000
