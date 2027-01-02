@@ -14,7 +14,8 @@ What we learned on 30 December 2026 - 1 January 2027 while trying to run a spare
 | Part | What we know |
 |---|---|
 | Board microcontroller | WCH CH32F103C8T6 (STM32F103-like), 64 KB flash, not read-protected |
-| Video chip | Toshiba TC358870 (HDMI to MIPI DSI). Under a sticker, identified by its registers and chip ID `0x47` |
+| Video chip | Toshiba **TC358870XBG** (HDMI to MIPI DSI). Confirmed by its marking and by chip ID `0x47` |
+| Panel power chip | LPS (Lowpower Semiconductor) **LP3102QVF**. Makes AVDD and AVEE, see below |
 | Debug header | From the pin nearest the CH32: 3.3 V, GND, SWDIO, SWCLK. Connect GND, SWDIO and SWCLK only |
 | USB | The firmware also has a USB HID interface ("HDMItoDSI", `0483:5750`). Found in the code, never used |
 | Panel driver chip | Himax family. Sellers list X04-type panels as HX8252-A; the PJ's own chip is not confirmed |
@@ -39,6 +40,27 @@ What we learned on 30 December 2026 - 1 January 2027 while trying to run a spare
 | 39, 41 | VDD | 3.22 V |
 
 These voltages are present only after HDMI is connected. Full pinout: `cad/DXQ608-X04-pinmux.png`.
+
+### Panel power chip: LP3102QVF
+
+The marking can look like "LP31020VF"; the datasheet gives it as `LPS` / `LP3102QVF`.
+
+| | |
+|---|---|
+| Type | Two charge pumps, no coil |
+| Input | 2.5-4.8 V |
+| Outputs | AVDD +5.5 to +5.9 V, AVEE -5.5 to -5.9 V |
+| Current | **120 mA typical on each output**, at 3.3 V in |
+| Control | One enable pin (EN). No registers, so firmware can't adjust its voltages |
+| Protection | Shuts down at about 145 °C |
+
+AVEE is made by inverting AVDD, so a load on AVEE also loads AVDD.
+
+What this means for the PJ3D608:
+
+- Waking it adds about 0.29 A to the board's input. If the chip runs from a 3.3 V linear regulator and most of that current goes through it, its two outputs together deliver roughly 0.15 A (estimate, not measured).
+- AVEE sags much more than AVDD, so most of that load is probably on AVEE, at or above the 120 mA rating.
+- This fits an overloaded supply. It does **not** show whether the panel is damaged or simply needs more current than an X04. Its normal current would settle that.
 
 ## How the board starts
 
@@ -152,6 +174,7 @@ The Pi is set to the X04 mode. To go back to the RGB panel, restore `/boot/firmw
 
 ## Sources
 
+- [LP3102 datasheet (preliminary, 2018)](https://atta.szlcsc.com/upload/public/pdf/source/20200421/C517005_603C0DEA482298D49C4A683B370EB739.pdf)
 - [TC358870XBG datasheet](https://www.mouser.com/datasheet/2/408/TC358870XBG_datasheet_en_20171025-1698958.pdf)
 - [HX8279-D01 datasheet](https://www.kadidisplay.com/wp-content/uploads/2024/07/HX8279-D01_DS_v042.pdf) and [Linux driver](https://gbmc.googlesource.com/linux/+/01c93aa01c75e7a43f7f53229bcbecffac75eb84/drivers/gpu/drm/panel/panel-himax-hx8279.c)
 - X04-type panel listings: [2.8 V](https://cn.alcdshopping.com/products/chitu-608-inch-1620x2560-2k-mono-lcd-screen-dxq608-x04-for-lcd-msla-3d-printer), [2.8 V, Tianma](https://www.panoxdisplay.com/tft-lcd/6-08-inch-1620x2560-monochrome-lcd-3d-printing.html), [1.8 V, with pinout](https://chance-display.com/product/6-08-6-inch-2k-monochrome-screen-mono-printer-lcd-mipi-interface-16202560-resolution-tft-display-with-hd-mi-board/)
